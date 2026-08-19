@@ -1,7 +1,7 @@
-# Study AI 2.0 - Product Plan
+# Study - Product Plan
 
 ## Product Vision
-Study AI is an AI-powered learning platform that converts educational content into a structured knowledge system rather than simply functioning as a PDF chatbot. It transforms uploaded content into a reusable knowledge library using an OKF-inspired architecture.
+Study is an AI-powered learning platform that converts educational content into a structured knowledge system rather than simply functioning as a PDF chatbot. It transforms uploaded content into a reusable knowledge library using an OKF-inspired architecture.
 
 ## CORE OBJECTIVES
 - Upload any educational content.

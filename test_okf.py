@@ -179,7 +179,7 @@ def test_validator_rejects_the_old_broken_shape():
     legacy = {
         "name": "Cell Structure.pdf",           # not a valid Frictionless name
         "profile": "data-package",
-        "description": "Study AI Knowledge Extract",
+        "description": "Study Knowledge Extract",
         "author": "student@example.com",
         "resources": [{
             "name": "study-ai-notes",

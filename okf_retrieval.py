@@ -59,6 +59,21 @@ TYPE_WEIGHTS = {
 }
 DEFAULT_TYPE_WEIGHT = 1.0
 
+# A figure page carries only its caption as text, so it can never out-score a
+# prose page on raw term overlap -- even for "show me the diagram of X", where
+# the figure is exactly what was asked for. When the question signals visual
+# intent, Figure pages get promoted.
+VISUAL_INTENT_RE = re.compile(
+    r"\b(diagram|figure|fig|image|picture|photo|illustrat\w*|graph|chart|plot|"
+    r"drawing|sketch|visual\w*|show me|look\w* like|depict\w*|labell?ed)\b",
+    re.IGNORECASE)
+VISUAL_INTENT_BOOST = 2.5
+FIGURE_TYPE = "Figure"
+
+
+def has_visual_intent(question: str) -> bool:
+    return bool(VISUAL_INTENT_RE.search(question or ""))
+
 STOPWORDS = frozenset("""
 a an and are as at be been but by can could did do does for from had has have
 how i if in into is it its me my of on or our so some than that the their them
@@ -168,12 +183,15 @@ def retrieve(tree: dict, question: str, *, limit: int = DEFAULT_LIMIT,
     if not query_tokens:
         return []
 
+    visual = has_visual_intent(question)
     scored = {}
     for page in index["pages"]:
         if page["navigational"]:
             continue
         score = _bm25(index, page, query_tokens) * TYPE_WEIGHTS.get(
             page["type"], DEFAULT_TYPE_WEIGHT)
+        if visual and page["type"] == FIGURE_TYPE:
+            score *= VISUAL_INTENT_BOOST
         if score > 0:
             scored[page["path"]] = {"page": page, "score": score, "why": "matched"}
 

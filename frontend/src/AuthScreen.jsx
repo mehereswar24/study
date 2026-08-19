@@ -81,7 +81,7 @@ export default function AuthScreen({ theme, THEMES, setToken }) {
           <div style={{
             fontSize: 28, fontWeight: 700, fontFamily: "'Playfair Display',serif",
             color: t.text, marginBottom: 8
-          }}>Study AI 2.0</div>
+          }}>Study</div>
           <div style={{ color: t.muted, fontSize: 14 }}>Intelligent Study Companion</div>
         </div>
 

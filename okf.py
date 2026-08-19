@@ -1,4 +1,4 @@
-"""Open Knowledge Format export/import for StudyAI.
+"""Open Knowledge Format export/import for Study.
 
 Emits Frictionless-style Data Packages. The previous implementation declared
 `profile: "data-package"` but emitted resources with no `path`/`format`/
@@ -242,7 +242,7 @@ def build_package(doc, user, *, inline: bool = True,
         "id": f"urn:uuid:{uuid.uuid4()}",
         "title": descriptive.get("title") or doc.title,
         "description": description or descriptive.get("summary")
-            or "StudyAI knowledge extract in Open Knowledge Format",
+            or "Study knowledge extract in Open Knowledge Format",
         "version": SCHEMA_VERSION,
         "created": created,
         "licenses": [{
@@ -254,9 +254,9 @@ def build_package(doc, user, *, inline: bool = True,
                           "role": "author"}],
         "sources": [{
             "title": doc.title,
-            "path": f"studyai://document/{doc.session_id}",
+            "path": f"study://document/{doc.session_id}",
         }],
-        "keywords": [k for k in [descriptive.get("subject"), "studyai", "okf"] if k],
+        "keywords": [k for k in [descriptive.get("subject"), "study", "okf"] if k],
         "okf:subject": descriptive.get("subject"),
         "okf:sessionId": doc.session_id,
         "okf:generatedAt": doc.upload_time.isoformat() if doc.upload_time else created,
@@ -271,7 +271,7 @@ def build_user_package(docs, user) -> dict:
     sources = []
     for doc in docs:
         sources.append({"title": doc.title,
-                        "path": f"studyai://document/{doc.session_id}"})
+                        "path": f"study://document/{doc.session_id}"})
         for mat in (doc.materials or []):
             for resource in build_resources(_material_type(mat), mat.content or {}):
                 # Namespace per document so names stay unique across the pack.
@@ -285,7 +285,7 @@ def build_user_package(docs, user) -> dict:
         "name": slugify(f"{user.email}-knowledge-pack", "knowledge-pack"),
         "id": f"urn:uuid:{uuid.uuid4()}",
         "title": f"Knowledge pack for {user.full_name or user.email}",
-        "description": "Every StudyAI document and derived study material for this account.",
+        "description": "Every Study document and derived study material for this account.",
         "version": SCHEMA_VERSION,
         "created": created,
         "licenses": [{
@@ -295,7 +295,7 @@ def build_user_package(docs, user) -> dict:
         }],
         "contributors": [{"title": user.full_name or user.email, "role": "author"}],
         "sources": sources,
-        "keywords": ["studyai", "okf", "knowledge-pack"],
+        "keywords": ["study", "okf", "knowledge-pack"],
         "okf:documentCount": len(sources),
         "resources": resources,
     }

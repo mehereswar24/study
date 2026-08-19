@@ -1,6 +1,6 @@
 from fastapi import FastAPI, UploadFile, File, HTTPException, Depends, Response
 from sqlalchemy.orm import Session
-import database, models, auth, okf, okf_agent, okf_retrieval
+import database, models, auth, okf, okf_agent, okf_retrieval, okf_figures
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
@@ -17,7 +17,7 @@ load_dotenv()
 
 logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(name)s %(levelname)s %(message)s")
-log = logging.getLogger("studyai")
+log = logging.getLogger("study")
 
 
 @asynccontextmanager
@@ -26,7 +26,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="StudyAI API", lifespan=lifespan)
+app = FastAPI(title="Study API", lifespan=lifespan)
 
 # Pin to the actual frontend origin. "*" leaves a token-bearing SPA with no
 # origin control at all, and becomes a real CSRF path the moment auth moves
@@ -58,6 +58,9 @@ MODEL  = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
 
 BASE         = Path(__file__).parent
 UPLOAD_DIR   = BASE / "uploads"
+# Figures outlive their PDF: cleanup_old_uploads only globs *.pdf, so a
+# document stays multimodally searchable after the source file is purged.
+FIGURE_DIR   = UPLOAD_DIR / "figures"
 BUILD_DIR    = (BASE / "frontend" / "build").resolve()
 UPLOAD_DIR.mkdir(exist_ok=True)
 
@@ -78,16 +81,40 @@ def cleanup_old_uploads():
                 except Exception:
                     pass
 
+# ── Token budget ─────────────────────────────────────────────────────────────
+# Groq bills input + reserved output against one tokens-per-minute ceiling, so
+# the two have to be budgeted together. The old settings (6,000 words in, 4,000
+# reserved out) needed ~13,700 tokens against a free-tier limit of 8,000, which
+# is why anything past a few pages failed with a 413 while short PDFs worked.
+TPM_LIMIT = int(os.getenv("GROQ_TPM_LIMIT", 8000))
+MAX_OUTPUT_TOKENS = int(os.getenv("MAX_OUTPUT_TOKENS", 2500))
+# ~1.35 tokens per word for prose, plus headroom for the prompt scaffolding.
+TOKENS_PER_WORD = 1.35
+PROMPT_OVERHEAD_TOKENS = 400
+# Word-to-token ratio is an estimate and varies with the document (formulae and
+# code tokenise far worse than prose), so spend only part of the ceiling.
+TPM_SAFETY = float(os.getenv("GROQ_TPM_SAFETY", 0.85))
+MAX_INPUT_WORDS = int(os.getenv(
+    "MAX_INPUT_WORDS",
+    max(500, int((TPM_LIMIT * TPM_SAFETY - MAX_OUTPUT_TOKENS
+                  - PROMPT_OVERHEAD_TOKENS) / TOKENS_PER_WORD))))
+
+
+def is_rate_limited(exc: Exception) -> bool:
+    text = str(exc)
+    return "rate_limit" in text or "tokens per minute" in text or "TPM" in text
+
+
 # ── PDF text extractor ───────────────────────────────────────────────────────
 def extract_pdf_text(pdf_path: Path) -> str:
     reader = PdfReader(str(pdf_path))
     text = ""
     for page in reader.pages:
         text += page.extract_text() or ""
-    # Groq context limit ~6000 words to be safe
     words = text.split()
-    if len(words) > 6000:
-        text = " ".join(words[:6000]) + "\n\n[Document truncated for processing...]"
+    if len(words) > MAX_INPUT_WORDS:
+        text = (" ".join(words[:MAX_INPUT_WORDS])
+                + "\n\n[Document truncated to fit the model's token budget...]")
     return text.strip()
 
 # ── Error + input hygiene ────────────────────────────────────────────────────
@@ -165,6 +192,31 @@ def okf_context(doc, question: str) -> tuple[str, list[str]]:
         # Grounding is an optimisation; never let it take the endpoint down.
         log.exception("OKF retrieval failed for session %s", doc.session_id)
         return "", []
+
+
+def cited_figures(doc, cited: list) -> list:
+    """Resolve cited figure pages back to displayable images.
+
+    Retrieval cites OKF page paths; the browser needs URLs. Without this the
+    model can describe a diagram it retrieved but the user never sees it.
+    """
+    if not any(path.startswith("figures/") for path in cited or []):
+        return []
+    figures = []
+    for mat in doc.materials or []:
+        kind = mat.type.value if hasattr(mat.type, "value") else str(mat.type)
+        if kind != "figures":
+            continue
+        for figure in (mat.content or {}).get("figures") or []:
+            stem = okf.slugify(figure.get("name", "").rsplit(".", 1)[0])
+            if any(stem and stem in path for path in cited):
+                figures.append({
+                    "name": figure.get("name"),
+                    "page": figure.get("page"),
+                    "description": figure.get("description", ""),
+                    "url": f"/api/figure/{doc.session_id}/{figure.get('name')}",
+                })
+    return figures
 
 
 def grounded_prompt(doc, question: str, instruction: str) -> tuple[str, list[str]]:
@@ -435,7 +487,7 @@ async def upload_pdf(
                 {"role": "user",   "content": prompt}
             ],
             temperature=0.3,
-            max_tokens=4000,
+            max_tokens=MAX_OUTPUT_TOKENS,
         )
         raw  = response.choices[0].message.content
         data = clean_json(raw)
@@ -448,6 +500,12 @@ async def upload_pdf(
         raise
     except Exception as e:
         pdf_path.unlink(missing_ok=True)
+        if is_rate_limited(e):
+            log.warning("upload hit the provider token limit: %s", e)
+            raise HTTPException(
+                429, "This document is too large for the current model tier's "
+                     "per-minute token limit. Try a shorter PDF, wait a minute, "
+                     "or raise the limit on your Groq plan.")
         raise internal_error("upload", e)
 
     result = {
@@ -476,6 +534,28 @@ async def upload_pdf(
     )
     db.add(new_material)
     db.commit()
+
+    # Multimodal ingestion: pull diagrams out of the PDF and store them as
+    # their own material, so retrieval can reach figures and not just prose.
+    # Best-effort by design -- a PDF with undecodable images must still upload.
+    try:
+        figures = okf_figures.extract_figures(pdf_path)
+        if figures:
+            okf_figures.enrich(figures)
+            saved = okf_figures.save_figures(figures, FIGURE_DIR / session_id)
+            db.add(models.StudyMaterial(
+                type=models.MaterialType.FIGURES,
+                content=okf_figures.to_material(
+                    saved, subject=data.get("subject", ""),
+                    title=data.get("title", filename)),
+                document_id=new_doc.id))
+            db.commit()
+            result["figures"] = [
+                {"name": f["name"], "page": f.get("page"),
+                 "description": f.get("description", ""),
+                 "url": f"/api/figure/{session_id}/{f['name']}"} for f in saved]
+    except Exception as e:
+        log.warning("figure extraction failed for %s: %s", session_id, e)
 
     return JSONResponse(result)
 
@@ -512,7 +592,8 @@ async def chat_with_pdf(req: ChatRequest,
             max_tokens=1000,
         )
         return {"reply": response.choices[0].message.content.strip(),
-                "sources": cited}
+                "sources": cited,
+                "figures": cited_figures(doc, cited)}
     except HTTPException:
         raise
     except Exception as e:
@@ -565,7 +646,13 @@ async def get_history(db: Session = Depends(database.get_db), current_user: mode
     history = []
     for d in docs:
         if d.materials:
-            mat = d.materials[-1] # latest
+            # Prefer a material the UI can actually render. `figures` is
+            # generated alongside every upload but has no view of its own, and
+            # picking it left the result screen blank.
+            renderable = [m for m in d.materials
+                          if (m.type.value if hasattr(m.type, "value") else m.type)
+                          != "figures"]
+            mat = (renderable or d.materials)[-1]
             history.append({
                 "session_id": d.session_id,
                 "filename": d.title,
@@ -602,7 +689,7 @@ async def reload_session(req: ReloadRequest, db: Session = Depends(database.get_
                 {"role": "user", "content": prompt}
             ],
             temperature=0.3,
-            max_tokens=4000,
+            max_tokens=MAX_OUTPUT_TOKENS,
         )
         data = clean_json(response.choices[0].message.content)
     except HTTPException:
@@ -610,6 +697,10 @@ async def reload_session(req: ReloadRequest, db: Session = Depends(database.get_
     except json.JSONDecodeError:
         raise HTTPException(500, "AI returned invalid response. Please try again.")
     except Exception as e:
+        if is_rate_limited(e):
+            raise HTTPException(
+                429, "This document is too large for the current model tier's "
+                     "per-minute token limit. Try again in a minute.")
         raise internal_error("reload", e)
 
     new_material = models.StudyMaterial(type=req.mode, content=data, document_id=doc.id)
@@ -740,9 +831,10 @@ async def export_okf_agent_bundle(session_id: str, db: Session = Depends(databas
     """The OKF bundle as a zip of the directory tree."""
     doc = get_owned_document(session_id, db, current_user)
     tree = _validated_tree(okf_agent.build_tree(doc, current_user), "bundle")
+    assets = okf_agent.collect_assets(doc, FIGURE_DIR / session_id)
     filename = f"{okf.slugify(doc.title or 'study')}-okf.zip"
     return Response(
-        content=okf_agent.to_bundle(tree),
+        content=okf_agent.to_bundle(tree, assets),
         media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
@@ -761,8 +853,82 @@ async def export_okf_agent_knowledge_base(db: Session = Depends(database.get_db)
         content=okf_agent.to_bundle(tree),
         media_type="application/zip",
         headers={"Content-Disposition":
-                 'attachment; filename="studyai-knowledge-base-okf.zip"'},
+                 'attachment; filename="study-knowledge-base-okf.zip"'},
     )
+
+
+@app.get("/api/materials/{session_id}")
+async def list_materials(session_id: str, db: Session = Depends(database.get_db),
+                         current_user: models.User = Depends(auth.get_current_user)):
+    """Which formats already exist for this document. No generation."""
+    doc = get_owned_document(session_id, db, current_user)
+    modes = []
+    for mat in doc.materials or []:
+        kind = mat.type.value if hasattr(mat.type, "value") else str(mat.type)
+        if kind not in modes:
+            modes.append(kind)
+    return {"session_id": session_id, "modes": modes}
+
+
+@app.get("/api/material/{session_id}/{mode}")
+async def get_material(session_id: str, mode: str,
+                       db: Session = Depends(database.get_db),
+                       current_user: models.User = Depends(auth.get_current_user)):
+    """Return an already-generated format, or 404 if it does not exist yet.
+
+    Every generated material is persisted, so returning to a format the user
+    already has must be instant and free. Regenerating it through the model
+    would cost seconds and tokens to produce something we already stored --
+    and could come back different, which makes the UI feel unstable.
+    """
+    doc = get_owned_document(session_id, db, current_user)
+    latest = None
+    for mat in doc.materials or []:
+        kind = mat.type.value if hasattr(mat.type, "value") else str(mat.type)
+        if kind == mode:
+            latest = mat  # later rows win, matching /api/reload's append
+    if latest is None:
+        raise HTTPException(404, f"No {mode} generated for this document yet.")
+
+    return JSONResponse({
+        "session_id": doc.session_id,
+        "mode": mode,
+        "filename": doc.title,
+        "created_at": (doc.upload_time.isoformat() if doc.upload_time else None),
+        **(latest.content or {}),
+    })
+
+
+@app.get("/api/figure/{session_id}/{name}")
+async def serve_figure(session_id: str, name: str,
+                       db: Session = Depends(database.get_db),
+                       current_user: models.User = Depends(auth.get_current_user)):
+    """Ownership-checked figure bitmap.
+
+    The filename comes from the request, so it is resolved and confirmed to sit
+    inside this session's figure directory rather than trusted.
+    """
+    get_owned_document(session_id, db, current_user)
+    base = (FIGURE_DIR / session_id).resolve()
+    candidate = (base / name).resolve()
+    if not candidate.is_relative_to(base) or not candidate.is_file():
+        raise HTTPException(404, "Figure not found.")
+    return FileResponse(candidate, media_type=okf_figures.media_type(name))
+
+
+@app.get("/api/figures/{session_id}")
+async def list_figures(session_id: str, db: Session = Depends(database.get_db),
+                       current_user: models.User = Depends(auth.get_current_user)):
+    """Every figure extracted from a document, with its description."""
+    doc = get_owned_document(session_id, db, current_user)
+    for mat in doc.materials or []:
+        if (mat.type.value if hasattr(mat.type, "value") else mat.type) == "figures":
+            figures = (mat.content or {}).get("figures") or []
+            return {"session_id": session_id, "count": len(figures),
+                    "figures": [{**f,
+                                 "url": f"/api/figure/{session_id}/{f['name']}"}
+                                for f in figures]}
+    return {"session_id": session_id, "count": 0, "figures": []}
 
 
 @app.get("/api/retrieve/{session_id}")

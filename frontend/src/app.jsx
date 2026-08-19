@@ -1,5 +1,9 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import AuthScreen from "./AuthScreen";
+import * as UI from "./ui";
+import { Button, IconButton, Card, Tabs, Badge, Spinner, Progress,
+         Option, Stack, Row, SectionLabel, EmptyState,
+         SPACE, RADIUS, TYPE, FONT, EASE, DUR } from "./ui";
 
 const API = "";
 
@@ -12,199 +16,34 @@ const API = "";
 })();
 
 // ── Themes ─────────────────────────────────────────────────────────────────────
-const THEMES = {
-  dark: {
-    bg: "#000000", surface: "#0A0A0A", elevated: "#141414", overlay: "#1F1F1F",
-    border: "rgba(255,255,255,0.1)", borderHov: "rgba(255,255,255,0.25)", borderAcc: "rgba(255,255,255,0.4)",
-    text: "#FFFFFF", muted: "#A1A1AA", faint: "#52525B",
-    acc: "#FFFFFF", accLt: "#E4E4E7", accDk: "#D4D4D8", accDim: "rgba(255,255,255,0.12)", accGlow: "rgba(255,255,255,0.3)",
-    sec: "#D4D4D8", secDim: "rgba(255,255,255,0.08)",
-    success: "#FFFFFF", successDim: "rgba(255,255,255,0.15)",
-    danger: "#FFFFFF", dangerDim: "rgba(255,255,255,0.15)",
-    gold: "#FFFFFF", goldDim: "rgba(255,255,255,0.15)",
-    shadow: "0 0 0 1px rgba(255,255,255,0.08), 0 24px 80px rgba(0,0,0,0.9)",
-    shadowSm: "0 8px 30px rgba(0,0,0,0.7)",
-    particleCol: "rgba(255,255,255,",
-    particleCol2: "rgba(200,200,200,",
-    sidebarBg: "rgba(0,0,0,0.85)",
-  },
-  light: {
-    bg: "#FFFFFF", surface: "#FAFAFA", elevated: "#F4F4F5", overlay: "#E4E4E7",
-    border: "rgba(0,0,0,0.1)", borderHov: "rgba(0,0,0,0.2)", borderAcc: "rgba(0,0,0,0.35)",
-    text: "#000000", muted: "#52525B", faint: "#A1A1AA",
-    acc: "#000000", accLt: "#18181B", accDk: "#27272A", accDim: "rgba(0,0,0,0.06)", accGlow: "rgba(0,0,0,0.15)",
-    sec: "#3F3F46", secDim: "rgba(0,0,0,0.04)",
-    success: "#000000", successDim: "rgba(0,0,0,0.08)",
-    danger: "#000000", dangerDim: "rgba(0,0,0,0.08)",
-    gold: "#000000", goldDim: "rgba(0,0,0,0.08)",
-    shadow: "0 0 0 1px rgba(0,0,0,0.06), 0 24px 80px rgba(0,0,0,0.1)",
-    shadowSm: "0 8px 30px rgba(0,0,0,0.05)",
-    particleCol: "rgba(0,0,0,",
-    particleCol2: "rgba(80,80,80,",
-    sidebarBg: "rgba(255,255,255,0.85)",
-  }
-};
+// The palette now lives in ui.jsx. This adapter keeps the old token names the
+// screens already reference (t.acc, t.border, t.elevated ...) pointing at the
+// new scale, so the restyle lands everywhere at once instead of needing 1,100
+// lines of find-and-replace.
+//
+// success/danger/gold used to be three names for the same pure white, which is
+// why a right and a wrong quiz answer looked identical. State is now carried by
+// the <Option> component's form vocabulary, not by these colours.
+const adapt = (u) => ({
+  bg: u.bg, surface: u.surface, elevated: u.elevated, overlay: u.overlay,
+  sunken: u.sunken,
+  border: u.line, borderHov: u.lineStrong, borderAcc: u.lineLoud,
+  text: u.text, muted: u.muted, faint: u.faint,
+  acc: u.accent, accLt: u.text, accDk: u.muted,
+  accDim: u.wash, accGlow: u.ring,
+  sec: u.muted, secDim: u.wash,
+  success: u.accent, successDim: u.wash,
+  danger: u.accent, dangerDim: u.wash,
+  gold: u.accent, goldDim: u.wash,
+  onAcc: u.onAccent,
+  shadow: u.shadowLg, shadowSm: u.shadow,
+  particleCol: u.name === "dark" ? "rgba(255,255,255," : "rgba(0,0,0,",
+  particleCol2: u.name === "dark" ? "rgba(170,170,180," : "rgba(110,110,120,",
+  sidebarBg: u.name === "dark" ? "rgba(8,8,10,.82)" : "rgba(255,255,255,.82)",
+});
+const THEMES = { dark: adapt(UI.THEME.dark), light: adapt(UI.THEME.light) };
 
-// ── Global CSS ──────────────────────────────────────────────────────────────────
-const injectCSS = (theme) => {
-  const t = THEMES[theme];
-  const el = document.getElementById("sai-css") || (() => { const s = document.createElement("style"); s.id = "sai-css"; document.head.appendChild(s); return s; })();
-  el.textContent = `
-    *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
-    html,body,#root{height:100%}
-    body{font-family:'DM Sans',sans-serif;background-color:${t.bg};color:${t.text};overflow:hidden;-webkit-font-smoothing:antialiased}
-    ::-webkit-scrollbar{width:3px}::-webkit-scrollbar-track{background:transparent}::-webkit-scrollbar-thumb{background:${t.border};border-radius:2px}
-    ::selection{background:${t.accDim};color:${t.acc}}
-    input,textarea,button{font-family:inherit}
-    
-    /* Button Aesthetics Override */
-    button { 
-      border-radius: 999px !important; 
-      transition: all 0.25s cubic-bezier(0.16,1,0.3,1) !important;
-    }
-    button:hover:not(:disabled) { 
-      transform: translateY(-2px) scale(1.02);
-      box-shadow: 0 6px 20px ${t.accGlow} !important;
-    }
-    button:active:not(:disabled) { 
-      transform: translateY(1px) scale(0.98); 
-    }
-
-    @keyframes fadeUp{from{opacity:0;transform:translateY(20px)}to{opacity:1;transform:translateY(0)}}
-    @keyframes fadeIn{from{opacity:0}to{opacity:1}}
-    @keyframes slideIn{from{transform:translateX(-100%);opacity:0}to{transform:translateX(0);opacity:1}}
-    @keyframes spin{to{transform:rotate(360deg)}}
-    @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
-    @keyframes scoreFloat{0%{opacity:0;transform:translateX(-50%) translateY(0) scale(.8)}20%{opacity:1;transform:translateX(-50%) translateY(-20px) scale(1.05)}80%{opacity:1;transform:translateX(-50%) translateY(-32px) scale(1)}100%{opacity:0;transform:translateX(-50%) translateY(-54px) scale(.9)}}
-    @keyframes pomoBlink{0%,100%{opacity:1}50%{opacity:0.4}}
-    .fu{animation:fadeUp .55s cubic-bezier(.16,1,.3,1) both}
-    .fi{animation:fadeIn .3s ease both}
-    .si{animation:slideIn .4s cubic-bezier(.16,1,.3,1) both}
-    .d1{animation-delay:.05s}.d2{animation-delay:.1s}.d3{animation-delay:.15s}.d4{animation-delay:.2s}
-    input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:6px;border-radius:3px;outline:none;cursor:pointer;background:transparent}
-    input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:3px;background:transparent}
-    input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:22px;height:22px;border-radius:50%;background:${t.acc};border:3px solid ${t.bg};margin-top:-8px;cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,0.3);transition:all .2s cubic-bezier(.16,1,.3,1);position:relative;z-index:3}
-    input[type=range]:hover::-webkit-slider-thumb{transform:scale(1.15);box-shadow:0 4px 15px rgba(0,0,0,0.4),0 0 0 6px ${t.accDim}}
-    input[type=range]::-moz-range-thumb{width:22px;height:22px;border-radius:50%;background:${t.acc};border:3px solid ${t.bg};cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,0.3)}
-  `;
-};
-
-// ── Interactive Particle Background ────────────────────────────────────────────
-function Background({ theme }) {
-  const t = THEMES[theme];
-  const ref = useRef();
-  const mouse = useRef({ x: -500, y: -500 });
-
-  useEffect(() => {
-    const canvas = ref.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    let W, H, animId;
-
-    const resize = () => {
-      W = canvas.width = window.innerWidth;
-      H = canvas.height = window.innerHeight;
-    };
-
-    // Track mouse on the window (canvas has pointerEvents:none)
-    const onMouse = (e) => { mouse.current.x = e.clientX; mouse.current.y = e.clientY; };
-    window.addEventListener("mousemove", onMouse);
-
-    // Create soft dust motes
-    const COUNT = 55;
-    const motes = Array.from({ length: COUNT }, () => ({
-      x: Math.random() * window.innerWidth,
-      y: Math.random() * window.innerHeight,
-      vx: (Math.random() - 0.5) * 0.3,
-      vy: (Math.random() - 0.5) * 0.3,
-      r: 1.2 + Math.random() * 2.5,
-      phase: Math.random() * Math.PI * 2,
-      speed: 0.0004 + Math.random() * 0.0006,
-      drift: 0.15 + Math.random() * 0.25,
-      col: Math.random() > 0.4 ? 1 : 2, // 1 = primary, 2 = secondary
-    }));
-
-    const draw = (time) => {
-      ctx.clearRect(0, 0, W, H);
-
-      // ─ Ambient aurora glow blobs ─
-      const blobs = [
-        { x: W * 0.15, y: H * 0.25, r: 380, col: t.particleCol, phase: 0 },
-        { x: W * 0.8, y: H * 0.6, r: 300, col: t.particleCol2, phase: 2 },
-        { x: W * 0.5, y: H * 0.85, r: 260, col: t.particleCol, phase: 4 },
-      ];
-      blobs.forEach(b => {
-        const breath = Math.sin(time * 0.0006 + b.phase) * 0.5 + 0.5;
-        const op = 0.03 + breath * 0.04;
-        const dx = Math.sin(time * 0.0003 + b.phase) * 30;
-        const dy = Math.cos(time * 0.0004 + b.phase) * 20;
-        const g = ctx.createRadialGradient(b.x + dx, b.y + dy, 0, b.x + dx, b.y + dy, b.r * (0.85 + breath * 0.15));
-        g.addColorStop(0, b.col + op + ")");
-        g.addColorStop(0.5, b.col + (op * 0.5) + ")");
-        g.addColorStop(1, b.col + "0)");
-        ctx.beginPath();
-        ctx.arc(b.x + dx, b.y + dy, b.r * (0.85 + breath * 0.15), 0, Math.PI * 2);
-        ctx.fillStyle = g;
-        ctx.fill();
-      });
-
-      // ─ Floating dust motes with mouse interaction ─
-      const mx = mouse.current.x, my = mouse.current.y;
-      motes.forEach(p => {
-        // Organic drift
-        p.x += p.vx + Math.sin(time * p.speed + p.phase) * p.drift;
-        p.y += p.vy + Math.cos(time * p.speed * 0.8 + p.phase) * p.drift * 0.7;
-
-        // Mouse repulsion — gentle push away
-        const ddx = p.x - mx, ddy = p.y - my;
-        const dist = Math.sqrt(ddx * ddx + ddy * ddy);
-        if (dist < 140 && dist > 0) {
-          const force = (140 - dist) / 140 * 0.8;
-          p.x += (ddx / dist) * force;
-          p.y += (ddy / dist) * force;
-        }
-
-        // Wrap edges with padding
-        if (p.x < -20) p.x = W + 20;
-        if (p.x > W + 20) p.x = -20;
-        if (p.y < -20) p.y = H + 20;
-        if (p.y > H + 20) p.y = -20;
-
-        // Pulsing opacity
-        const pulse = Math.sin(time * 0.001 + p.phase) * 0.5 + 0.5;
-        const alpha = 0.04 + pulse * 0.08;
-        const col = p.col === 1 ? t.particleCol : t.particleCol2;
-
-        // Soft glow halo
-        const glow = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r * 4);
-        glow.addColorStop(0, col + (alpha * 0.5) + ")");
-        glow.addColorStop(1, col + "0)");
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.r * 4, 0, Math.PI * 2);
-        ctx.fillStyle = glow;
-        ctx.fill();
-
-        // Core dot
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-        ctx.fillStyle = col + alpha + ")";
-        ctx.fill();
-      });
-
-      animId = requestAnimationFrame(draw);
-    };
-
-    resize();
-    window.addEventListener("resize", resize);
-    animId = requestAnimationFrame(draw);
-    return () => {
-      cancelAnimationFrame(animId);
-      window.removeEventListener("resize", resize);
-      window.removeEventListener("mousemove", onMouse);
-    };
-  }, [theme, t.particleCol, t.particleCol2]);
-  return <canvas ref={ref} style={{ position: "fixed", inset: 0, width: "100%", height: "100%", pointerEvents: "none", zIndex: 0 }} />;
-}
+const injectCSS = UI.injectCSS;
 
 // ── Icons ──────────────────────────────────────────────────────────────────────
 const P = {
@@ -363,7 +202,9 @@ function Settings({ onClose, theme, setTheme, user, setUser, prefs, setPrefs }) 
 // ── Upload ─────────────────────────────────────────────────────────────────────
 function Upload({ theme, onGenerate, prefs, setPrefs }) {
   const t = THEMES[theme];
-  const [drag, setDrag] = useState(false); const [files, setFiles] = useState([]); const [mode, setMode] = useState("notes");
+  const [drag, setDrag] = useState(false);
+  const [files, setFiles] = useState([]);
+  const [mode, setMode] = useState("notes");
   const fileRef = useRef();
   const addFiles = fs => setFiles(p => [...p, ...Array.from(fs).filter(f => f.name.endsWith(".pdf"))]);
   const modes = [
@@ -376,81 +217,101 @@ function Upload({ theme, onGenerate, prefs, setPrefs }) {
     { id: "exam", icon: "sparkle", label: "Exam Questions", desc: "Advanced application questions" },
   ];
 
-
-
   return (
-    <div style={{ maxWidth: "100%", margin: "0 auto", padding: "44px 5vw" }}>
-      <div className="fu" style={{ marginBottom: 44 }}>
-        <div style={{ display: "inline-flex", alignItems: "center", gap: 7, padding: "5px 14px", background: t.accDim, border: `1px solid ${t.borderAcc}`, borderRadius: 20, marginBottom: 22 }}>
-          <Ic n="sparkle" size={12} color={t.acc} />
-          <span style={{ fontSize: 11, color: t.acc, fontFamily: "'Fira Code',monospace", letterSpacing: ".04em" }}>AI-powered study assistant</span>
-        </div>
-        <h1 style={{ fontFamily: "'Outfit',sans-serif", fontSize: "clamp(34px,5vw,56px)", fontWeight: 700, lineHeight: 1.1, letterSpacing: "-.02em", marginBottom: 14 }}>
-          Turn any PDF into<br />
-          <span style={{ color: t.acc, fontStyle: "italic" }}>structured knowledge.</span>
+    <div style={{ maxWidth: 860, margin: "0 auto", padding: `${SPACE["5xl"]}px 5vw` }}>
+      <Stack gap={SPACE.lg} className="fu" style={{ marginBottom: SPACE["5xl"] }}>
+        <Badge theme={theme} tone="outline" style={{ alignSelf: "flex-start" }}>
+          <Ic n="sparkle" size={11} /> AI-powered study assistant
+        </Badge>
+        <h1 style={{ ...TYPE.h1 }}>
+          Turn any PDF into<br />structured knowledge.
         </h1>
-        <p style={{ fontSize: 15, color: t.muted, lineHeight: 1.75, maxWidth: 480 }}>Upload lecture notes, textbooks or research papers. Get personalized study material tailored to how you learn.</p>
-      </div>
+        <p style={{ ...TYPE.bodyLg, color: t.muted, maxWidth: 460 }}>
+          Upload lecture notes, textbooks or research papers. Get study material
+          tailored to how you learn.
+        </p>
+      </Stack>
 
       <div className="fu d1"
-        onDragOver={e => { e.preventDefault(); setDrag(true); }} onDragLeave={() => setDrag(false)}
-        onDrop={e => { e.preventDefault(); setDrag(false); addFiles(e.dataTransfer.files); }} onClick={() => fileRef.current.click()}
-        style={{ border: `1.5px dashed ${drag ? t.acc : t.border}`, borderRadius: 18, padding: "36px 28px", textAlign: "center", cursor: "pointer", marginBottom: 14, background: drag ? t.accDim : t.surface, transition: "all .25s cubic-bezier(.16,1,.3,1)", transform: drag ? "scale(1.015)" : "scale(1)", boxShadow: drag ? `0 0 0 4px ${t.accDim}` : "none" }}>
-        <input ref={fileRef} type="file" accept=".pdf" multiple onChange={e => addFiles(e.target.files)} style={{ display: "none" }} />
-        <div style={{ width: 52, height: 52, borderRadius: 15, background: t.accDim, border: `1px solid ${t.borderAcc}`, display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 14px", boxShadow: `0 8px 24px ${t.acc}22` }}>
-          <Ic n="brand" size={24} color={t.acc} />
+        onDragOver={e => { e.preventDefault(); setDrag(true); }}
+        onDragLeave={() => setDrag(false)}
+        onDrop={e => { e.preventDefault(); setDrag(false); addFiles(e.dataTransfer.files); }}
+        onClick={() => fileRef.current.click()}
+        style={{ border: `1px dashed ${drag ? t.borderAcc : t.borderHov}`,
+                 borderRadius: RADIUS.lg, padding: `${SPACE["4xl"]}px ${SPACE["2xl"]}px`,
+                 textAlign: "center", cursor: "pointer", marginBottom: SPACE.md,
+                 background: drag ? t.accDim : t.surface,
+                 transition: `background ${DUR.base} ${EASE}, border-color ${DUR.base} ${EASE}` }}>
+        <input ref={fileRef} type="file" accept=".pdf" multiple
+               onChange={e => addFiles(e.target.files)} style={{ display: "none" }} />
+        <div style={{ width: 44, height: 44, borderRadius: RADIUS.md,
+                      background: t.accDim, border: `1px solid ${t.border}`,
+                      display: "flex", alignItems: "center", justifyContent: "center",
+                      margin: `0 auto ${SPACE.md}px` }}>
+          <Ic n="upload" size={19} color={t.acc} />
         </div>
-        <div style={{ fontFamily: "'Outfit',sans-serif", fontSize: 19, fontWeight: 500, marginBottom: 5 }}>Drop PDF files here</div>
-        <div style={{ fontSize: 13, color: t.muted }}>or click to browse — multiple files supported — max 20MB each</div>
+        <div style={{ ...TYPE.title, marginBottom: SPACE.xs }}>Drop PDF files here</div>
+        <div style={{ ...TYPE.caption, color: t.faint }}>
+          or click to browse · multiple files supported · max 25 MB each
+        </div>
       </div>
 
       {files.length > 0 && (
-        <div className="fi" style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 18 }}>
+        <Stack gap={SPACE.sm} className="fi" style={{ marginBottom: SPACE.xl }}>
           {files.map((f, i) => (
-            <div key={i} style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 14px", background: t.accDim, border: `1px solid ${t.borderAcc}`, borderRadius: 10 }}>
-              <Ic n="file" size={14} color={t.acc} />
-              <span style={{ flex: 1, fontSize: 13, color: t.acc, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{f.name}</span>
-              <span style={{ fontSize: 11, color: t.faint, fontFamily: "'Fira Code',monospace" }}>{(f.size / 1024 / 1024).toFixed(1)} MB</span>
-              <button onClick={e => { e.stopPropagation(); setFiles(p => p.filter((_, j) => j !== i)); }} style={{ background: "none", border: "none", cursor: "pointer", color: t.muted, display: "flex", padding: 2, transition: "color .15s" }}
-                onMouseEnter={e => e.currentTarget.style.color = t.danger} onMouseLeave={e => e.currentTarget.style.color = t.muted}>
+            <Row key={i} style={{ padding: `${SPACE.md}px ${SPACE.lg}px`,
+                                  background: t.surface, border: `1px solid ${t.border}`,
+                                  borderRadius: RADIUS.md }}>
+              <Ic n="file" size={14} color={t.muted} />
+              <span style={{ flex: 1, ...TYPE.body, overflow: "hidden",
+                             textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{f.name}</span>
+              <span style={{ ...TYPE.meta, color: t.faint }}>
+                {(f.size / 1024 / 1024).toFixed(1)} MB
+              </span>
+              <IconButton theme={theme} label={`Remove ${f.name}`} size={26}
+                onClick={e => { e.stopPropagation(); setFiles(p => p.filter((_, j) => j !== i)); }}>
                 <Ic n="x" size={13} />
-              </button>
-            </div>
+              </IconButton>
+            </Row>
           ))}
-        </div>
+        </Stack>
       )}
 
-      <p className="fu d2" style={{ fontSize: 10, letterSpacing: ".1em", textTransform: "uppercase", color: t.faint, fontFamily: "'Fira Code',monospace", marginBottom: 10 }}>Study Format</p>
-      <div className="fu d2" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 16 }}>
+      <SectionLabel theme={theme} style={{ marginBottom: SPACE.md }}>Study format</SectionLabel>
+      <div className="fu d2" style={{ display: "grid",
+             gridTemplateColumns: "repeat(auto-fit,minmax(220px,1fr))",
+             gap: SPACE.sm, marginBottom: SPACE.xl }}>
         {modes.map(m => {
           const active = mode === m.id;
           return (
-            <div key={m.id} onClick={() => setMode(m.id)} style={{ padding: "14px 16px", borderRadius: 13, cursor: "pointer", border: `1.5px solid ${active ? t.acc : t.border}`, background: active ? t.accDim : t.surface, transition: "all .2s cubic-bezier(.16,1,.3,1)", transform: active ? "translateY(-2px)" : "none" }}
-              onMouseEnter={e => { if (!active) { e.currentTarget.style.background = t.elevated; e.currentTarget.style.borderColor = t.borderHov; } }}
-              onMouseLeave={e => { if (!active) { e.currentTarget.style.background = t.surface; e.currentTarget.style.borderColor = t.border; } }}>
-              <div style={{ marginBottom: 8 }}><Ic n={m.icon} size={16} color={active ? t.acc : t.muted} /></div>
-              <div style={{ fontSize: 13, fontWeight: 600, color: active ? t.acc : t.text, marginBottom: 2 }}>{m.label}</div>
-              <div style={{ fontSize: 11, color: t.faint }}>{m.desc}</div>
-            </div>
+            <Card key={m.id} theme={theme} interactive selected={active}
+                  padding={SPACE.lg} onClick={() => setMode(m.id)}>
+              <Row justify="space-between" style={{ marginBottom: SPACE.sm }}>
+                <Ic n={m.icon} size={16} color={active ? t.acc : t.muted} />
+                {active && <Ic n="check" size={13} color={t.acc} />}
+              </Row>
+              <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 2 }}>{m.label}</div>
+              <div style={{ ...TYPE.caption, color: t.faint }}>{m.desc}</div>
+            </Card>
           );
         })}
       </div>
 
-      {/* Detail slider with draggable thumb */}
-      <div className="fu d3" style={{ padding: "16px", background: t.surface, borderRadius: 13, border: `1px solid ${t.border}`, marginBottom: 20 }}>
-        <DragSlider label="Detail level" val={prefs.noteDetail} min={1} max={3} onChange={v => setPrefs(p => ({ ...p, noteDetail: v }))} fmt={v => ["", "Brief", "Standard", "In-depth"][v]} theme={theme} smooth={false} />
-        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10, color: t.faint, fontFamily: "'Fira Code',monospace", marginTop: -10 }}>
+      <Card theme={theme} className="fu d3" padding={SPACE.lg}
+            style={{ marginBottom: SPACE.xl }}>
+        <DragSlider label="Detail level" val={prefs.noteDetail} min={1} max={3}
+          onChange={v => setPrefs(p => ({ ...p, noteDetail: v }))}
+          fmt={v => ["", "Brief", "Standard", "In-depth"][v]} theme={theme} smooth={false} />
+        <Row justify="space-between" style={{ ...TYPE.meta, color: t.faint, marginTop: -6 }}>
           <span>Brief</span><span>Standard</span><span>In-depth</span>
-        </div>
-      </div>
+        </Row>
+      </Card>
 
-      <button className="fu d4" onClick={() => files.length && onGenerate(files, mode)} disabled={!files.length}
-        style={{ width: "100%", padding: "15px", borderRadius: 13, border: `1px solid ${files.length ? t.acc : t.border}`, fontWeight: 600, fontSize: 15, cursor: files.length ? "pointer" : "not-allowed", background: files.length ? t.accDim : t.elevated, color: files.length ? t.acc : t.faint, transition: "all .25s", display: "flex", alignItems: "center", justifyContent: "center", gap: 10 }}
-        onMouseEnter={e => { if (files.length) e.currentTarget.style.background = t.elevated; }}
-        onMouseLeave={e => { if (files.length) e.currentTarget.style.background = t.accDim; }}>
-        <Ic n="sparkle" size={16} color={files.length ? t.acc : t.faint} />
+      <Button theme={theme} variant="solid" size="lg" full className="fu d4"
+              disabled={!files.length} onClick={() => files.length && onGenerate(files, mode)}
+              icon={<Ic n="sparkle" size={16} />}>
         Generate {files.length > 1 ? `from ${files.length} PDFs` : "study material"}
-      </button>
+      </Button>
     </div>
   );
 }
@@ -459,32 +320,54 @@ function Upload({ theme, onGenerate, prefs, setPrefs }) {
 function Loading({ theme, fileCount }) {
   const t = THEMES[theme];
   const [step, setStep] = useState(0);
-  const steps = ["Reading document structure", "Extracting key concepts", "Building study material", "Formatting output"];
-  useEffect(() => { const iv = setInterval(() => setStep(s => Math.min(s + 1, 3)), 4500); return () => clearInterval(iv); }, []);
+  const steps = ["Reading document structure", "Extracting key concepts",
+                 "Building study material", "Formatting output"];
+  useEffect(() => {
+    const iv = setInterval(() => setStep(s => Math.min(s + 1, steps.length - 1)), 4500);
+    return () => clearInterval(iv);
+  }, [steps.length]);
+
   return (
-    <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", height: "100%", padding: 40 }}>
-      <div style={{ position: "relative", marginBottom: 36 }}>
-        <div style={{ width: 68, height: 68, borderRadius: 20, background: t.accDim, border: `1px solid ${t.borderAcc}`, display: "flex", alignItems: "center", justifyContent: "center", animation: "pulse 2s ease-in-out infinite" }}>
-          <Ic n="book" size={30} color={t.acc} />
-        </div>
-        <div style={{ position: "absolute", inset: -10, borderRadius: 30, border: `1px solid ${t.acc}44`, animation: "pulse 2s ease-in-out .5s infinite" }} />
-      </div>
-      <h2 style={{ fontFamily: "'Outfit',sans-serif", fontSize: 28, fontWeight: 600, marginBottom: 6, letterSpacing: "-.01em" }}>Processing {fileCount > 1 ? `${fileCount} documents` : "your document"}</h2>
-      <p style={{ fontSize: 14, color: t.muted, marginBottom: 44 }}>This takes about 15–30 seconds</p>
-      <div style={{ width: "100%", maxWidth: 340, display: "flex", flexDirection: "column", gap: 14 }}>
-        {steps.map((s, i) => (
-          <div key={i} style={{ display: "flex", alignItems: "center", gap: 14, opacity: i <= step ? 1 : .2, transition: "opacity .5s" }}>
-            <div style={{ width: 22, height: 22, borderRadius: "50%", border: `1.5px solid ${i <= step ? t.acc : t.border}`, background: i < step ? t.accDim : "transparent", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, transition: "all .4s" }}>
-              {i < step ? <Ic n="check" size={10} color={t.acc} /> : i === step ? <div style={{ width: 6, height: 6, borderRadius: "50%", background: t.acc, animation: "pulse 1s ease-in-out infinite" }} /> : null}
+    <Stack gap={SPACE["2xl"]}
+      style={{ alignItems: "center", justifyContent: "center", height: "100%",
+               padding: SPACE["4xl"] }}>
+      <Spinner theme={theme} size={26} />
+      <Stack gap={SPACE.xs} style={{ alignItems: "center" }}>
+        <h2 style={{ ...TYPE.h3 }}>
+          Processing {fileCount > 1 ? `${fileCount} documents` : "your document"}
+        </h2>
+        <p style={{ ...TYPE.caption, color: t.muted }}>Usually 15–30 seconds</p>
+      </Stack>
+
+      <Stack gap={SPACE.md} style={{ width: "100%", maxWidth: 320 }}>
+        {steps.map((label, i) => (
+          <Row key={i} gap={SPACE.md}
+               style={{ opacity: i <= step ? 1 : .3,
+                        transition: `opacity ${DUR.slow} ${EASE}` }}>
+            <div style={{ width: 18, height: 18, borderRadius: "50%", flexShrink: 0,
+                          border: `1px solid ${i <= step ? t.acc : t.border}`,
+                          background: i < step ? t.acc : "transparent",
+                          display: "flex", alignItems: "center",
+                          justifyContent: "center",
+                          transition: `all ${DUR.slow} ${EASE}` }}>
+              {i < step
+                ? <Ic n="check" size={10} color={t.onAcc} />
+                : i === step
+                  ? <div style={{ width: 5, height: 5, borderRadius: "50%",
+                                  background: t.acc,
+                                  animation: "pulse 1.2s ease-in-out infinite" }} />
+                  : null}
             </div>
-            <span style={{ fontSize: 13, color: i === step ? t.text : t.muted, fontWeight: i === step ? 500 : 400 }}>{s}</span>
-          </div>
+            <span style={{ ...TYPE.body,
+                           color: i === step ? t.text : t.muted,
+                           fontWeight: i === step ? 500 : 400 }}>{label}</span>
+          </Row>
         ))}
-      </div>
-      <div style={{ marginTop: 48, width: "100%", maxWidth: 340, height: 2, background: t.elevated, borderRadius: 1, overflow: "hidden" }}>
-        <div style={{ height: "100%", width: `${((step + 1) / steps.length) * 100}%`, background: t.acc, borderRadius: 1, transition: "width 1.2s cubic-bezier(.16,1,.3,1)" }} />
-      </div>
-    </div>
+      </Stack>
+
+      <Progress theme={theme} value={((step + 1) / steps.length) * 100}
+                style={{ width: "100%", maxWidth: 320 }} />
+    </Stack>
   );
 }
 
@@ -593,60 +476,106 @@ function Flashcards({ data, theme }) {
 
 // ── Quiz ───────────────────────────────────────────────────────────────────────
 function Quiz({ data, theme, onScore }) {
-  const t = THEMES[theme]; const [answers, setAnswers] = useState({});
+  const t = THEMES[theme];
+  const [answers, setAnswers] = useState({});
   const questions = data.questions || [];
   const score = Object.entries(answers).filter(([qi, a]) => a === questions[qi]?.answer).length;
-  const done = Object.keys(answers).length === questions.length;
-  
-  const finishQuiz = async (finalScore) => {
-    const points = finalScore * 10;
-    if (onScore) onScore(points);
-  };
+  const done = Object.keys(answers).length === questions.length && questions.length > 0;
+  const pct = questions.length ? (score / questions.length) * 100 : 0;
 
   const answer = (qi, key) => {
     if (answers[qi]) return;
-    const newAnswers = { ...answers, [qi]: key };
-    setAnswers(newAnswers);
-    if (Object.keys(newAnswers).length === questions.length) {
-      const finalScore = Object.entries(newAnswers).filter(([idx, ans]) => ans === questions[idx]?.answer).length;
-      finishQuiz(finalScore);
+    const next = { ...answers, [qi]: key };
+    setAnswers(next);
+    if (Object.keys(next).length === questions.length) {
+      const final = Object.entries(next).filter(([i, a]) => a === questions[i]?.answer).length;
+      onScore?.(final * 10);
     }
   };
 
   return (
-    <div>
+    <Stack gap={SPACE.md}>
       {done && (
-        <div className="fu" style={{ padding: "28px", background: score / questions.length >= .7 ? t.successDim : t.goldDim, border: `1px solid ${(score / questions.length >= .7 ? t.success : t.gold)}33`, borderRadius: 18, textAlign: "center", marginBottom: 24 }}>
-          <div style={{ fontFamily: "'Outfit',sans-serif", fontSize: 54, fontWeight: 700, color: score / questions.length >= .7 ? t.success : t.gold, lineHeight: 1, marginBottom: 6 }}>{score}<span style={{ fontSize: 22, color: t.muted }}>/{questions.length}</span></div>
-          <p style={{ fontSize: 14, color: t.muted, marginBottom: 16 }}>{score / questions.length > .8 ? "Outstanding performance." : score / questions.length > .5 ? "Good effort — review the missed ones." : "Keep studying and try again."}</p>
-          <button onClick={() => setAnswers({})} style={{ padding: "9px 22px", borderRadius: 9, border: `1px solid ${t.border}`, background: t.surface, color: t.text, fontSize: 13, fontWeight: 500, cursor: "pointer" }}>Retry quiz</button>
-        </div>
+        <Card theme={theme} className="fu" padding={SPACE["3xl"]}
+              style={{ textAlign: "center" }}>
+          <div style={{ ...TYPE.h1, fontSize: 52, marginBottom: SPACE.xs }}>
+            {score}<span style={{ ...TYPE.h3, color: t.faint }}>/{questions.length}</span>
+          </div>
+          <Progress theme={theme} value={pct}
+                    style={{ maxWidth: 220, margin: `${SPACE.md}px auto` }} />
+          <p style={{ ...TYPE.body, color: t.muted, marginBottom: SPACE.lg }}>
+            {pct > 80 ? "Outstanding performance."
+              : pct > 50 ? "Good effort — review the missed ones."
+              : "Keep studying and try again."}
+          </p>
+          <Button theme={theme} variant="outline"
+                  icon={<Ic n="reset" size={14} />}
+                  onClick={() => setAnswers({})}>Retry quiz</Button>
+        </Card>
       )}
+
       {questions.map((q, qi) => {
         const chosen = answers[qi];
         return (
-          <div key={qi} className="fu" style={{ animationDelay: `${qi * .04}s`, background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: "20px", marginBottom: 12 }}>
-            <div style={{ fontFamily: "'Fira Code',monospace", fontSize: 10, color: t.faint, marginBottom: 10, letterSpacing: ".05em" }}>Q {String(qi + 1).padStart(2, "0")} / {String(questions.length).padStart(2, "0")}</div>
-            <p style={{ fontFamily: "'Outfit',sans-serif", fontSize: 16, fontWeight: 500, lineHeight: 1.55, marginBottom: 16, color: t.text }}>{q.question}</p>
-            <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
-              {q.options.map((opt, oi) => {
-                const key = opt.charAt(0); const isChosen = chosen === key; const isCorrect = key === q.answer; const reveal = !!chosen;
+          <Card key={qi} theme={theme} className="fu"
+                style={{ animationDelay: `${qi * 0.04}s` }}>
+            <Row justify="space-between" style={{ marginBottom: SPACE.md }}>
+              <SectionLabel theme={theme}>
+                Question {String(qi + 1).padStart(2, "0")} of {String(questions.length).padStart(2, "0")}
+              </SectionLabel>
+              {chosen && (
+                <Badge theme={theme} tone={chosen === q.answer ? "solid" : "outline"}>
+                  <Ic n={chosen === q.answer ? "check" : "x"} size={11} />
+                  {chosen === q.answer ? "Correct" : "Incorrect"}
+                </Badge>
+              )}
+            </Row>
+
+            <p style={{ ...TYPE.title, lineHeight: 1.5, marginBottom: SPACE.lg }}>
+              {q.question}
+            </p>
+
+            <Stack gap={SPACE.sm}>
+              {(q.options || []).map((opt, oi) => {
+                const key = opt.charAt(0);
+                const isChosen = chosen === key;
+                const isCorrect = key === q.answer;
+                // Form, not hue: filled = right, dashed + struck = the wrong
+                // one you picked, dimmed outline = the rest.
+                const state = !chosen ? "idle"
+                  : isCorrect ? "correct"
+                  : isChosen ? "wrong" : "idle";
                 return (
-                  <div key={oi} onClick={() => answer(qi, key)} style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 14px", borderRadius: 10, border: `1px solid ${reveal ? (isCorrect ? t.success : isChosen ? t.danger : t.border) : t.border}`, background: reveal ? (isCorrect ? t.successDim : isChosen ? t.dangerDim : t.elevated) : t.elevated, cursor: chosen ? "default" : "pointer", color: reveal ? (isCorrect ? t.success : isChosen ? t.danger : t.muted) : t.muted, fontSize: 13, transition: "all .2s" }}
-                    onMouseEnter={e => { if (!chosen) e.currentTarget.style.borderColor = t.borderHov; }} onMouseLeave={e => { if (!chosen) e.currentTarget.style.borderColor = t.border; }}>
-                    <span style={{ fontFamily: "'Fira Code',monospace", fontSize: 10, background: t.surface, border: `1px solid ${t.border}`, borderRadius: 5, padding: "1px 5px", flexShrink: 0 }}>{key}</span>
-                    <span style={{ flex: 1 }}>{opt.substring(3)}</span>
-                    {reveal && isCorrect && <Ic n="check" size={13} color={t.success} />}
-                    {reveal && isChosen && !isCorrect && <Ic n="x" size={13} color={t.danger} />}
-                  </div>
+                  <Option
+                    key={oi} theme={theme} state={state}
+                    onClick={() => answer(qi, key)}
+                    label={opt.substring(3)}
+                    prefix={
+                      <span style={{ ...TYPE.meta, fontSize: 10,
+                                     border: `1px solid currentColor`, opacity: .55,
+                                     borderRadius: RADIUS.sm, padding: "1px 6px",
+                                     flexShrink: 0 }}>{key}</span>
+                    }
+                    suffix={chosen && (isCorrect
+                      ? <Ic n="check" size={14} />
+                      : isChosen ? <Ic n="x" size={14} /> : null)}
+                  />
                 );
               })}
-            </div>
-            {chosen && <div className="fi" style={{ marginTop: 12, padding: "10px 14px", background: t.elevated, borderRadius: 8, fontSize: 12, color: t.muted, lineHeight: 1.7, borderLeft: `2px solid ${t.success}` }}>{q.explanation}</div>}
-          </div>
+            </Stack>
+
+            {chosen && q.explanation && (
+              <div className="fi" style={{ marginTop: SPACE.md, padding: SPACE.md,
+                     background: t.sunken, borderRadius: RADIUS.md,
+                     borderLeft: `2px solid ${t.borderAcc}`,
+                     ...TYPE.caption, color: t.muted }}>
+                {q.explanation}
+              </div>
+            )}
+          </Card>
         );
       })}
-    </div>
+    </Stack>
   );
 }
 
@@ -754,46 +683,120 @@ function ExamQuestions({ data, theme }) {
 
 // ── Chat ───────────────────────────────────────────────────────────────────────
 function Chat({ theme, session, onClose, authHeaders }) {
-  const t = THEMES[theme]; const [msgs, setMsgs] = useState([{ role: "ai", text: "Ask me anything about your document." }]);
-  const [input, setInput] = useState(""); const [loading, setLoading] = useState(false); const bottom = useRef();
+  const t = THEMES[theme];
+  const [msgs, setMsgs] = useState([]);
+  const [input, setInput] = useState("");
+  const [loading, setLoading] = useState(false);
+  const bottom = useRef();
   useEffect(() => { bottom.current?.scrollIntoView({ behavior: "smooth" }); }, [msgs]);
+
   const send = async () => {
     if (!input.trim() || !session || loading) return;
-    const msg = input.trim(); setInput(""); setMsgs(m => [...m, { role: "user", text: msg }]); setLoading(true);
+    const msg = input.trim();
+    setInput("");
+    setMsgs(m => [...m, { role: "user", text: msg }]);
+    setLoading(true);
     try {
-      const res = await fetch(`${API}/api/chat`, { method: "POST", headers: { "Content-Type": "application/json", ...authHeaders }, body: JSON.stringify({ session_id: session, message: msg, history: msgs.slice(-6).map(m => ({ role: m.role === "ai" ? "assistant" : "user", content: m.text })) }) });
-      const d = await res.json(); setMsgs(m => [...m, { role: "ai", text: d.reply || "Sorry, I couldn't process that." }]);
-    } catch { setMsgs(m => [...m, { role: "ai", text: "Connection error." }]); }
+      const res = await fetch(`${API}/api/chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body: JSON.stringify({
+          session_id: session, message: msg,
+          history: msgs.slice(-6).map(m => ({
+            role: m.role === "ai" ? "assistant" : "user", content: m.text })),
+        }),
+      });
+      const d = await res.json();
+      setMsgs(m => [...m, { role: "ai",
+                            text: d.reply || "Sorry, I couldn't process that.",
+                            sources: d.sources || [] }]);
+    } catch {
+      setMsgs(m => [...m, { role: "ai", text: "Connection error." }]);
+    }
     setLoading(false);
   };
+
   return (
-    <div style={{ position: "fixed", right: 0, top: 60, width: 340, height: "calc(100vh - 60px)", background: THEMES[theme].sidebarBg, backdropFilter: "blur(20px)", borderLeft: `1px solid ${t.border}`, display: "flex", flexDirection: "column", zIndex: 90 }}>
-      <div style={{ padding: "16px 18px", borderBottom: `1px solid ${t.border}`, display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
-          <div style={{ width: 30, height: 30, borderRadius: 9, background: t.accDim, border: `1px solid ${t.borderAcc}`, display: "flex", alignItems: "center", justifyContent: "center" }}><Ic n="chat" size={14} color={t.acc} /></div>
-          <span style={{ fontFamily: "'Outfit',sans-serif", fontSize: 16, fontWeight: 500 }}>Chat with document</span>
-        </div>
-        <button onClick={onClose} style={{ background: "none", border: "none", cursor: "pointer", color: t.muted, display: "flex", padding: 4 }}><Ic n="x" size={15} /></button>
-      </div>
-      <div style={{ flex: 1, overflowY: "auto", padding: "16px", display: "flex", flexDirection: "column", gap: 10 }}>
+    <div style={{ position: "fixed", right: 0, top: 56, width: 360,
+                  height: "calc(100vh - 56px)", background: t.sidebarBg,
+                  backdropFilter: "blur(20px)", borderLeft: `1px solid ${t.border}`,
+                  display: "flex", flexDirection: "column", zIndex: 90 }}>
+      <Row justify="space-between"
+           style={{ padding: `${SPACE.md}px ${SPACE.lg}px`,
+                    borderBottom: `1px solid ${t.border}`, flexShrink: 0 }}>
+        <Row gap={SPACE.sm}>
+          <Ic n="chat" size={15} color={t.muted} />
+          <span style={{ ...TYPE.title, fontSize: 14 }}>Ask this document</span>
+        </Row>
+        <IconButton theme={theme} label="Close chat" size={28} onClick={onClose}>
+          <Ic n="x" size={14} />
+        </IconButton>
+      </Row>
+
+      <div style={{ flex: 1, overflowY: "auto", padding: SPACE.lg,
+                    display: "flex", flexDirection: "column", gap: SPACE.md }}>
+        {msgs.length === 0 && !loading && (
+          <EmptyState theme={theme} icon={<Ic n="chat" size={20} />}
+            title="Ask anything"
+            body="Answers are grounded in this document's knowledge bundle and cite the pages they came from." />
+        )}
         {msgs.map((m, i) => (
-          <div key={i} className="fi" style={{ alignSelf: m.role === "user" ? "flex-end" : "flex-start", maxWidth: "88%" }}>
-            <div style={{ padding: "10px 14px", borderRadius: m.role === "user" ? "14px 14px 4px 14px" : "14px 14px 14px 4px", fontSize: 13, lineHeight: 1.7, background: m.role === "user" ? t.accDim : t.elevated, color: m.role === "user" ? t.acc : t.muted, border: m.role === "ai" ? `1px solid ${t.border}` : `1px solid ${t.borderAcc}` }}>{m.text}</div>
-          </div>
+          <Stack key={i} gap={SPACE.xs} className="fi"
+                 style={{ alignSelf: m.role === "user" ? "flex-end" : "flex-start",
+                          maxWidth: "90%" }}>
+            <div style={{
+              padding: `10px ${SPACE.md}px`, ...TYPE.body,
+              borderRadius: m.role === "user"
+                ? `${RADIUS.md}px ${RADIUS.md}px 4px ${RADIUS.md}px`
+                : `${RADIUS.md}px ${RADIUS.md}px ${RADIUS.md}px 4px`,
+              background: m.role === "user" ? t.acc : t.surface,
+              color: m.role === "user" ? t.onAcc : t.text,
+              border: `1px solid ${m.role === "user" ? t.acc : t.border}`,
+              whiteSpace: "pre-wrap",
+            }}>{m.text}</div>
+            {m.sources?.length > 0 && (
+              <Row gap={SPACE.xs} style={{ flexWrap: "wrap" }}>
+                {m.sources.slice(0, 4).map((src, si) => (
+                  <Badge key={si} theme={theme} tone="neutral">
+                    {src.replace(/\.md$/, "").split("/").pop()}
+                  </Badge>
+                ))}
+              </Row>
+            )}
+          </Stack>
         ))}
-        {loading && <div style={{ alignSelf: "flex-start", padding: "12px 16px", background: t.elevated, borderRadius: "14px 14px 14px 4px", border: `1px solid ${t.border}`, display: "flex", gap: 5 }}>
-          {[0, .2, .4].map((d, i) => <div key={i} style={{ width: 5, height: 5, borderRadius: "50%", background: t.muted, animation: `pulse 1.2s ${d}s ease-in-out infinite` }} />)}
-        </div>}
+        {loading && (
+          <Row gap={SPACE.sm} style={{ alignSelf: "flex-start",
+                 padding: `10px ${SPACE.md}px`, background: t.surface,
+                 border: `1px solid ${t.border}`,
+                 borderRadius: `${RADIUS.md}px ${RADIUS.md}px ${RADIUS.md}px 4px` }}>
+            <Spinner theme={theme} size={13} />
+            <span style={{ ...TYPE.caption, color: t.muted }}>Thinking…</span>
+          </Row>
+        )}
         <div ref={bottom} />
       </div>
-      <div style={{ padding: "12px 14px", borderTop: `1px solid ${t.border}`, display: "flex", gap: 8 }}>
-        <textarea value={input} onChange={e => setInput(e.target.value)} onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }} placeholder="Ask about your document..." rows={1}
-          style={{ flex: 1, background: t.elevated, border: `1px solid ${t.border}`, borderRadius: 10, padding: "10px 12px", color: t.text, fontSize: 13, resize: "none", outline: "none", lineHeight: 1.5, transition: "border-color .2s" }}
-          onFocus={e => e.target.style.borderColor = t.acc} onBlur={e => e.target.style.borderColor = t.border} />
-        <button onClick={send} style={{ width: 38, height: 38, borderRadius: 10, background: t.accDim, border: `1px solid ${t.borderAcc}`, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, alignSelf: "flex-end" }}>
-          <Ic n="send" size={14} color={t.acc} />
-        </button>
-      </div>
+
+      <Row gap={SPACE.sm} align="flex-end"
+           style={{ padding: SPACE.md, borderTop: `1px solid ${t.border}`,
+                    flexShrink: 0 }}>
+        <textarea value={input} onChange={e => setInput(e.target.value)}
+          onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) {
+                              e.preventDefault(); send(); } }}
+          placeholder="Ask about your document…" rows={1}
+          style={{ flex: 1, background: t.sunken, border: `1px solid ${t.border}`,
+                   borderRadius: RADIUS.md, padding: `10px ${SPACE.md}px`,
+                   color: t.text, fontSize: 13.5, resize: "none", outline: "none",
+                   lineHeight: 1.6, fontFamily: FONT.body,
+                   transition: `border-color ${DUR.fast} ${EASE}` }}
+          onFocus={e => (e.target.style.borderColor = t.borderAcc)}
+          onBlur={e => (e.target.style.borderColor = t.border)} />
+        <Button theme={theme} variant="solid" size="md" onClick={send}
+                disabled={!input.trim() || loading}
+                style={{ width: 38, padding: 0, flexShrink: 0 }}>
+          <Ic n="send" size={14} />
+        </Button>
+      </Row>
     </div>
   );
 }
@@ -826,84 +829,80 @@ function ScoreAnim({ score, milestone }) {
 }
 
 // ── Unique Header ──────────────────────────────────────────────────────────────
-function Header({ theme, setTheme, user, result, chatOpen, setChatOpen, setSettings, setView, sidebarOpen, setSidebarOpen }) {
+function Header({ theme, setTheme, user, result, chatOpen, setChatOpen,
+                 setSettings, setView, sidebarOpen, setSidebarOpen }) {
   const t = THEMES[theme];
-
-
   return (
-    <div style={{ height: 60, display: "flex", alignItems: "center", padding: "0 16px", borderBottom: `1px solid ${t.border}`, background: THEMES[theme].sidebarBg, backdropFilter: "blur(24px)", position: "relative", zIndex: 10, flexShrink: 0, gap: 10 }}>
-      {/* Left cluster */}
-      <button onClick={() => setSidebarOpen(s => !s)} style={{ width: 34, height: 34, borderRadius: 9, background: "transparent", border: `1px solid ${t.border}`, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", color: t.muted, transition: "all .2s" }}
-        onMouseEnter={e => { e.currentTarget.style.borderColor = t.acc; e.currentTarget.style.color = t.acc; }}
-        onMouseLeave={e => { e.currentTarget.style.borderColor = t.border; e.currentTarget.style.color = t.muted; }}>
-        <Ic n="menu" size={14} />
-      </button>
+    <Row gap={SPACE.sm}
+      style={{ height: 56, padding: `0 ${SPACE.md}px`,
+               borderBottom: `1px solid ${t.border}`, background: t.sidebarBg,
+               backdropFilter: "blur(20px)", position: "relative", zIndex: 10,
+               flexShrink: 0 }}>
+      <IconButton theme={theme} label={sidebarOpen ? "Hide history" : "Show history"}
+                  onClick={() => setSidebarOpen(o => !o)}>
+        <Ic n="menu" size={15} />
+      </IconButton>
 
-      {/* Logo — brand icon + wordmark */}
-      <div style={{ display: "flex", alignItems: "center", gap: 10, marginRight: 4 }}>
-        <div style={{ width: 32, height: 32, borderRadius: 8, background: t.acc, display: "flex", alignItems: "center", justifyContent: "center", boxShadow: `0 4px 12px ${t.acc}44` }}>
-          <Ic n="brand" size={18} color={theme === "dark" ? t.bg : "#fff"} />
+      <Row gap={SPACE.sm} style={{ cursor: "pointer" }} onClick={() => setView("home")}>
+        <div style={{ width: 26, height: 26, borderRadius: RADIUS.sm,
+                      background: t.acc, display: "flex", alignItems: "center",
+                      justifyContent: "center", flexShrink: 0 }}>
+          <Ic n="brand" size={15} color={t.onAcc} />
         </div>
-        <div style={{ position: "relative", display: "flex", alignItems: "center" }}>
-          <span style={{ fontFamily: "'Outfit',sans-serif", fontSize: 22, fontWeight: 800, letterSpacing: "-.02em", color: t.text }}>Study</span>
-          <span style={{ fontFamily: "'Outfit',sans-serif", fontSize: 22, fontWeight: 800, letterSpacing: "-.02em", fontStyle: "italic", color: t.acc }}>AI</span>
-        </div>
+        <span style={{ fontFamily: FONT.display, fontSize: 16, fontWeight: 700,
+                       letterSpacing: "-.02em" }}>
+          Study
+        </span>
+      </Row>
 
-      </div>
-
-      {/* Center — user greeting */}
-      {user && (
-        <div style={{ display: "none" /* hidden on narrow */ }} />
-      )}
-
-      <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 6 }}>
-        {/* Score pill */}
-        <div style={{ display: "flex", alignItems: "center", gap: 5, padding: "4px 10px", background: t.goldDim, border: `1px solid ${t.gold}33`, borderRadius: 8 }}>
-          <Ic n="trophy" size={12} color={t.gold} />
-          <span style={{ fontFamily: "'Fira Code',monospace", fontSize: 11, fontWeight: 600, color: t.gold }}>{user?.score ?? 0}</span>
-        </div>
-
-
+      <div style={{ marginLeft: "auto" }} />
+      <Row gap={SPACE.xs}>
+        <Badge theme={theme} tone="neutral" title="Study points">
+          <Ic n="trophy" size={11} /> {user?.score ?? 0}
+        </Badge>
         {result && (
-          <button onClick={() => setChatOpen(o => !o)} style={{ display: "flex", alignItems: "center", gap: 5, padding: "5px 11px", borderRadius: 8, border: `1px solid ${chatOpen ? t.acc : t.border}`, background: chatOpen ? t.accDim : "transparent", color: chatOpen ? t.acc : t.muted, cursor: "pointer", fontSize: 12, fontWeight: 500, transition: "all .2s" }}>
-            <Ic n="chat" size={13} /> Chat
-          </button>
+          <Button theme={theme} size="sm"
+                  variant={chatOpen ? "solid" : "ghost"}
+                  icon={<Ic n="chat" size={13} />}
+                  onClick={() => setChatOpen(o => !o)}>Chat</Button>
         )}
-
-        {/* Theme toggle */}
-        <button onClick={() => setTheme(th => th === "dark" ? "light" : "dark")} style={{ width: 34, height: 34, borderRadius: 9, background: "transparent", border: `1px solid ${t.border}`, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", color: t.muted, transition: "all .2s" }}
-          onMouseEnter={e => { e.currentTarget.style.borderColor = t.acc; e.currentTarget.style.color = t.acc; }}
-          onMouseLeave={e => { e.currentTarget.style.borderColor = t.border; e.currentTarget.style.color = t.muted; }}>
-          <Ic n={theme === "dark" ? "sun" : "moon"} size={14} />
-        </button>
-
-        <button onClick={() => setSettings(true)} style={{ width: 34, height: 34, borderRadius: 9, background: "transparent", border: `1px solid ${t.border}`, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", color: t.muted, transition: "all .2s" }}
-          onMouseEnter={e => { e.currentTarget.style.borderColor = t.acc; e.currentTarget.style.color = t.acc; }}
-          onMouseLeave={e => { e.currentTarget.style.borderColor = t.border; e.currentTarget.style.color = t.muted; }}>
-          <Ic n="settings" size={14} />
-        </button>
-
-        <button onClick={() => setView("home")} style={{ display: "flex", alignItems: "center", gap: 5, padding: "4px 10px", borderRadius: 8, border: `1px solid ${t.border}`, background: "transparent", color: t.muted, cursor: "pointer", fontSize: 12, transition: "all .2s" }}
-          onMouseEnter={e => { e.currentTarget.style.borderColor = t.danger + "66"; e.currentTarget.style.background = t.dangerDim; e.currentTarget.style.color = t.danger; }}
-          onMouseLeave={e => { e.currentTarget.style.borderColor = t.border; e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = t.muted; }}>
-          <Ic n="reset" size={12} /> Reset
-        </button>
-      </div>
-    </div>
+        <IconButton theme={theme}
+          label={theme === "dark" ? "Switch to light" : "Switch to dark"}
+          onClick={() => setTheme(th => (th === "dark" ? "light" : "dark"))}>
+          <Ic n={theme === "dark" ? "sun" : "moon"} size={15} />
+        </IconButton>
+        <IconButton theme={theme} label="Settings" onClick={() => setSettings(true)}>
+          <Ic n="settings" size={15} />
+        </IconButton>
+        <IconButton theme={theme} label="New document" onClick={() => setView("home")}>
+          <Ic n="plus" size={15} />
+        </IconButton>
+      </Row>
+    </Row>
   );
 }
 
-// ── Main App ───────────────────────────────────────────────────────────────────
 export default function App() {
   const [token, setToken] = useState(localStorage.getItem("token"));
   const [theme, setTheme] = useState("dark");
   const [user, setUser] = useState({ name: "Student", score: 0 });
 
-  const authHeaders = token ? { "Authorization": `Bearer ${token}` } : {};
+  // Memoised: a fresh object literal each render made every effect that
+  // depends on it re-run on every render.
+  const authHeaders = useMemo(
+    () => (token ? { Authorization: `Bearer ${token}` } : {}), [token]);
   const [view, setView] = useState("home");
   const [result, setResult] = useState(null);
   const [session, setSession] = useState(null);
   const [mode, setMode] = useState("notes");
+  // `${session}:${mode}` -> generated payload, so re-selecting a format
+  // never hits the network twice in one session.
+  const [cache, setCache] = useState({});
+  const [availableModes, setAvailableModes] = useState([]);
+  // A failed request used to leave the user back on the upload screen with
+  // no explanation, because only thrown network errors were surfaced and an
+  // HTTP error status was silently ignored.
+  const [error, setError] = useState(null);
   const [loading, setLoading] = useState(false);
   const [fileCount, setFileCount] = useState(1);
   const [history, setHistory] = useState([]);
@@ -938,8 +937,18 @@ export default function App() {
     return () => { window.removeEventListener("mousemove", onMove); window.removeEventListener("mouseup", onUp); };
   }, []);
 
+  const errorFrom = async (res, fallback) => {
+    try {
+      const body = await res.json();
+      const detail = body?.detail;
+      if (typeof detail === "string") return detail;
+      if (detail) return JSON.stringify(detail);
+    } catch { /* not JSON */ }
+    return `${fallback} (HTTP ${res.status})`;
+  };
+
   const handleGenerate = async (files, m) => {
-    setFileCount(files.length); setLoading(true); setMode(m);
+    setFileCount(files.length); setLoading(true); setMode(m); setError(null);
     try {
       const fd = new FormData();
       fd.append("file", files[0]);
@@ -948,8 +957,16 @@ export default function App() {
       fd.append("flashcard_count", prefs.flashcardCount);
       fd.append("quiz_count", prefs.quizCount);
       const res = await fetch(`${API}/api/upload`, { method: "POST", headers: { ...authHeaders }, body: fd });
-      if (res.ok) { const d = await res.json(); setResult(d); setSession(d.session_id); setView("result"); }
-    } catch (e) { alert("Error: " + e.message); }
+      if (res.ok) {
+        const d = await res.json();
+        setResult(d); setSession(d.session_id); setView("result");
+        setCache({ [`${d.session_id}:${m}`]: d });
+        setAvailableModes([m, ...(d.figures?.length ? ["figures"] : [])]);
+      }
+      else setError(await errorFrom(res, "Could not generate study material."));
+    } catch (e) {
+      setError(`Could not reach the server: ${e.message}`);
+    }
     setLoading(false);
   };
 
@@ -985,16 +1002,101 @@ export default function App() {
   };
 
   const loadHistoryItem = async h => {
-    setLoading(true); setMode(h.mode);
-    const detail = ["", "brief", "standard", "in-depth"][prefs.noteDetail];
+    // Read back what was already generated. This used to POST /api/reload,
+    // which re-ran the model on every click -- slow, costly, and it produced
+    // different content each time you opened the same document.
+    setSession(h.session_id);
+    setMode(h.mode);
+    setView("result");
+    setCache({});
+    setError(null);
+
+    const key = `${h.session_id}:${h.mode}`;
+    setLoading(true);
     try {
-      const res = await fetch(`${API}/api/reload`, { method: "POST", headers: { "Content-Type": "application/json", ...authHeaders }, body: JSON.stringify({ session_id: h.session_id, mode: h.mode, detail: detail, flashcard_count: prefs.flashcardCount, quiz_count: prefs.quizCount }) });
-      if (res.ok) { const d = await res.json(); setResult(d); setSession(h.session_id); setView("result"); }
-    } catch { }
+      const stored = await fetch(`${API}/api/material/${h.session_id}/${h.mode}`,
+                                 { headers: authHeaders });
+      if (stored.ok) {
+        const d = await stored.json();
+        setResult(d);
+        setCache({ [key]: d });
+      } else {
+        // Nothing stored for that format: generate it once, then cache it.
+        const detail = ["", "brief", "standard", "in-depth"][prefs.noteDetail];
+        const res = await fetch(`${API}/api/reload`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...authHeaders },
+          body: JSON.stringify({ session_id: h.session_id, mode: h.mode, detail,
+                                 flashcard_count: prefs.flashcardCount,
+                                 quiz_count: prefs.quizCount }),
+        });
+        if (res.ok) { const d = await res.json(); setResult(d); setCache({ [key]: d }); }
+        else setError(await errorFrom(res, "Could not open that document."));
+      }
+    } catch (e) {
+      setError(`Could not reach the server: ${e.message}`);
+    }
     setLoading(false);
+
+    // Tell the tab bar which formats are already available, so the user can
+    // see which ones are instant and which will need generating.
+    try {
+      const res = await fetch(`${API}/api/materials/${h.session_id}`,
+                              { headers: authHeaders });
+      if (res.ok) setAvailableModes((await res.json()).modes || []);
+    } catch { setAvailableModes([h.mode]); }
   };
 
+  // Formats are cached in memory and persisted server-side, so a format you
+  // already have shows instantly. Only a format that has never been generated
+  // costs a model call. Regenerating on every tab click was slow and unstable
+  // -- the model returns different content each time it runs.
+  const cacheKey = (sid, m) => `${sid}:${m}`;
 
+  const remember = useCallback((sid, m, data) => {
+    setCache(c => ({ ...c, [`${sid}:${m}`]: data }));
+    setAvailableModes(a => (a.includes(m) ? a : [...a, m]));
+  }, []);
+
+  const switchMode = async (m) => {
+    if (!session) { setMode(m); return; }
+    setMode(m);
+
+    const hit = cache[cacheKey(session, m)];
+    if (hit) { setResult(hit); return; }        // instant: no network at all
+
+    // Generated on an earlier visit? Read it back instead of remaking it.
+    try {
+      const stored = await fetch(`${API}/api/material/${session}/${m}`,
+                                 { headers: authHeaders });
+      if (stored.ok) {
+        const d = await stored.json();
+        setResult(d); remember(session, m, d);
+        return;
+      }
+    } catch { /* fall through and generate it */ }
+
+    setLoading(true);
+    try {
+      const detail = ["", "brief", "standard", "in-depth"][prefs.noteDetail] || "standard";
+      const res = await fetch(`${API}/api/reload`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body: JSON.stringify({ session_id: session, mode: m, detail,
+                               flashcard_count: prefs.flashcardCount,
+                               quiz_count: prefs.quizCount }),
+      });
+      if (res.ok) {
+        const d = await res.json();
+        setResult(d); remember(session, m, d);
+      } else {
+        setError(await errorFrom(res, `Could not generate the ${m} format.`));
+      }
+    } catch (e) {
+      setError(`Could not reach the server: ${e.message}`);
+    }
+    setLoading(false);
+  };
 
   const deleteHistoryItem = async (sid, e) => {
     e.stopPropagation();
@@ -1097,39 +1199,91 @@ export default function App() {
           </div>
         )}
 
-        <div style={{ flex: 1, overflowY: "auto", paddingRight: chatOpen && session ? 340 : 0, transition: "padding-right .3s" }}>
+        <div style={{ flex: 1, overflowY: "auto", paddingRight: chatOpen && session ? 360 : 0, transition: "padding-right .3s" }}>
+          {error && (
+            <Row className="fi" gap={SPACE.md} align="flex-start"
+                 style={{ margin: `${SPACE.lg}px 5vw 0`, padding: SPACE.lg,
+                          border: `1px dashed ${t.borderAcc}`,
+                          borderRadius: RADIUS.md, background: t.surface }}>
+              <Ic n="x" size={15} color={t.text} style={{ marginTop: 2, flexShrink: 0 }} />
+              <Stack gap={2} style={{ flex: 1 }}>
+                <span style={{ ...TYPE.body, fontWeight: 600 }}>That didn't work</span>
+                <span style={{ ...TYPE.caption, color: t.muted }}>{error}</span>
+              </Stack>
+              <IconButton theme={theme} label="Dismiss" size={26}
+                          onClick={() => setError(null)}>
+                <Ic n="x" size={13} />
+              </IconButton>
+            </Row>
+          )}
           {!loading && view === "home" && <Upload theme={theme} onGenerate={handleGenerate} prefs={prefs} setPrefs={setPrefs} />}
           {loading && <Loading theme={theme} fileCount={fileCount} />}
           {!loading && view === "result" && result && (
-            <div style={{ padding: "28px 5vw", maxWidth: "100%", margin: "0 auto" }}>
-              <div className="fu" style={{ marginBottom: 24 }}>
-                <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 16, marginBottom: 12 }}>
-                  <div>
-                    <h1 style={{ fontFamily: "'Outfit',sans-serif", fontSize: 28, fontWeight: 700, letterSpacing: "-.01em", marginBottom: 10, lineHeight: 1.2 }}>{result.title}</h1>
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
-                      <span style={{ padding: "2px 8px", borderRadius: 5, fontSize: 10, fontFamily: "'Fira Code',monospace", background: t.accDim, color: t.acc, fontWeight: 600, letterSpacing: ".05em", textTransform: "uppercase" }}>{result.mode}</span>
-                      <span style={{ fontSize: 12, color: t.faint }}>{result.subject}</span>
-                      <span style={{ color: t.faint }}>·</span>
-                      <span style={{ fontSize: 12, color: t.faint }}>{result.filename}</span>
-                    </div>
+            <div style={{ padding: `${SPACE["3xl"]}px 5vw`, maxWidth: 980, margin: "0 auto" }}>
+              <Stack gap={SPACE.lg} className="fu" style={{ marginBottom: SPACE["2xl"] }}>
+                <Row justify="space-between" align="flex-start" gap={SPACE.lg}
+                     style={{ flexWrap: "wrap" }}>
+                  <Stack gap={SPACE.sm}>
+                    <h1 style={{ ...TYPE.h2 }}>{result.title}</h1>
+                    <Row gap={SPACE.sm} style={{ flexWrap: "wrap" }}>
+                      <Badge theme={theme} tone="solid">{result.mode}</Badge>
+                      {result.subject && (
+                        <span style={{ ...TYPE.caption, color: t.muted }}>{result.subject}</span>
+                      )}
+                      {result.filename && (
+                        <span style={{ ...TYPE.meta, color: t.faint }}>{result.filename}</span>
+                      )}
+                    </Row>
+                  </Stack>
+                  <Row gap={SPACE.sm} style={{ flexWrap: "wrap" }}>
+                    <Button theme={theme} size="sm" variant="outline" onClick={exportOkfAgent}
+                            title="Google Open Knowledge Format v0.1 — markdown concept tree"
+                            icon={<Ic n="download" size={13} />}>OKF bundle</Button>
+                    <Button theme={theme} size="sm" variant="ghost" onClick={exportOkf}
+                            title="Frictionless Data Package — tabular JSON"
+                            icon={<Ic n="file" size={13} />}>Data Package</Button>
+                    <Button theme={theme} size="sm" variant="ghost" onClick={exportMd}
+                            icon={<Ic n="download" size={13} />}>Markdown</Button>
+                  </Row>
+                </Row>
+
+                {result.summary && (
+                  <div style={{ padding: `${SPACE.md}px ${SPACE.lg}px`,
+                                borderLeft: `2px solid ${t.borderAcc}`,
+                                background: t.surface,
+                                borderRadius: `0 ${RADIUS.md}px ${RADIUS.md}px 0`,
+                                ...TYPE.body, color: t.muted }}>
+                    {result.summary}
                   </div>
-                  <div style={{ display: "flex", gap: 8 }}>
-                    <button onClick={exportOkf} style={{ display: "flex", alignItems: "center", gap: 6, padding: "7px 14px", borderRadius: 9, border: `1px solid ${t.acc}44`, background: t.accDim, color: t.acc, cursor: "pointer", fontSize: 12, fontWeight: 500, flexShrink: 0, transition: "all .2s" }}
-                      onMouseEnter={e => { e.currentTarget.style.borderColor = t.acc; e.currentTarget.style.background = t.acc + "22"; }} onMouseLeave={e => { e.currentTarget.style.borderColor = t.acc + "44"; e.currentTarget.style.background = t.accDim; }}>
-                      <Ic n="brand" size={13} /> Data Package
-                    </button>
-                    <button onClick={exportOkfAgent} title="Google Open Knowledge Format v0.1 — markdown concept tree" style={{ display: "flex", alignItems: "center", gap: 6, padding: "7px 14px", borderRadius: 9, border: `1px solid ${t.acc}44`, background: t.accDim, color: t.acc, cursor: "pointer", fontSize: 12, fontWeight: 500, flexShrink: 0, transition: "all .2s" }}
-                      onMouseEnter={e => { e.currentTarget.style.borderColor = t.acc; e.currentTarget.style.background = t.acc + "22"; }} onMouseLeave={e => { e.currentTarget.style.borderColor = t.acc + "44"; e.currentTarget.style.background = t.accDim; }}>
-                      <Ic n="brand" size={13} /> Export OKF
-                    </button>
-                    <button onClick={exportMd} style={{ display: "flex", alignItems: "center", gap: 6, padding: "7px 14px", borderRadius: 9, border: `1px solid ${t.border}`, background: "transparent", color: t.muted, cursor: "pointer", fontSize: 12, fontWeight: 500, flexShrink: 0, transition: "all .2s" }}
-                      onMouseEnter={e => { e.currentTarget.style.borderColor = t.acc; e.currentTarget.style.color = t.acc; }} onMouseLeave={e => { e.currentTarget.style.borderColor = t.border; e.currentTarget.style.color = t.muted; }}>
-                      <Ic n="download" size={13} /> Export MD
-                    </button>
-                  </div>
-                </div>
-                {result.summary && <div style={{ padding: "14px 18px", borderLeft: `3px solid ${t.acc}`, background: t.surface, borderRadius: "0 12px 12px 0", fontSize: 14, color: t.muted, lineHeight: 1.8, fontStyle: "italic" }}>{result.summary}</div>}
-              </div>
+                )}
+
+                <Tabs theme={theme} value={mode} onChange={switchMode} tabs={
+                  [
+                    { id: "notes", label: "Notes", icon: <Ic n="file" size={13} /> },
+                    { id: "flashcards", label: "Flashcards", icon: <Ic n="card" size={13} /> },
+                    { id: "quiz", label: "Quiz", icon: <Ic n="quiz" size={13} /> },
+                    { id: "mindmap", label: "Mind map", icon: <Ic n="map" size={13} /> },
+                    { id: "glossary", label: "Glossary", icon: <Ic n="book" size={13} /> },
+                    { id: "revision", label: "Revision", icon: <Ic n="zap" size={13} /> },
+                    { id: "exam", label: "Exam", icon: <Ic n="sparkle" size={13} /> },
+                  ].map(tab => ({
+                    ...tab,
+                    // A filled dot means it is already generated, so selecting
+                    // it is instant; no dot means it will be generated on click.
+                    label: (
+                      <>
+                        {tab.label}
+                        {availableModes.includes(tab.id) && (
+                          <span title="Already generated"
+                                style={{ width: 4, height: 4, borderRadius: "50%",
+                                         background: "currentColor", opacity: .5,
+                                         marginLeft: 2, flexShrink: 0 }} />
+                        )}
+                      </>
+                    ),
+                  }))
+                } />
+              </Stack>
               {mode === "notes" && <Notes data={result} theme={theme} onExplain={handleExplain} />}
               {mode === "flashcards" && <Flashcards data={result} theme={theme} />}
               {mode === "quiz" && <Quiz data={result} theme={theme} onScore={handleScore} />}
@@ -1137,6 +1291,12 @@ export default function App() {
               {mode === "glossary" && <Glossary data={result} theme={theme} />}
               {mode === "revision" && <RevisionNotes data={result} theme={theme} />}
               {mode === "exam" && <ExamQuestions data={result} theme={theme} />}
+              {!["notes", "flashcards", "quiz", "mindmap", "glossary",
+                 "revision", "exam"].includes(mode) && (
+                <EmptyState theme={theme} icon={<Ic n="file" size={20} />}
+                  title="Nothing to show for this format"
+                  body="Pick a study format above to generate it for this document." />
+              )}
             </div>
           )}
         </div>

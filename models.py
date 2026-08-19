@@ -23,6 +23,7 @@ class MaterialType(str, enum.Enum):
     GLOSSARY = "glossary"
     REVISION = "revision"
     EXAM = "exam"
+    FIGURES = "figures"
 
 class User(Base):
     __tablename__ = "users"

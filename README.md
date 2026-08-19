@@ -1,6 +1,6 @@
-# 🎓 Study-AI
+# 🎓 Study
 
-**Study-AI** is an AI-powered study assistant that lets you upload a PDF document and have an intelligent conversation with it. Powered by **Groq's blazing-fast LLaMA inference** and a clean, self-contained web UI — it's your personal tutor for any document.
+**Study** is an AI-powered study assistant that lets you upload a PDF document and have an intelligent conversation with it. Powered by **Groq's blazing-fast LLaMA inference** and a clean, self-contained web UI — it's your personal tutor for any document.
 
 ---
 
@@ -37,8 +37,8 @@ Sign up at [console.groq.com](https://console.groq.com) and grab a free API key.
 
 ```bash
 # Clone the repo
-git clone https://github.com/mehereswar24/Study-AI.git
-cd Study-AI
+git clone https://github.com/mehereswar24/Study.git
+cd Study
 
 # Create a virtual environment
 python -m venv .venv
@@ -74,7 +74,7 @@ docker run -p 8000:8000 -e GROQ_API_KEY=your_key_here study-ai
 ## 📂 Project Structure
 
 ```text
-Study-AI/
+Study/
 ├── main.py             # FastAPI backend and all API endpoints
 ├── frontend/           # Static HTML/CSS/JS frontend
 ├── uploads/            # Temporary storage for uploaded PDFs (auto-cleaned)
