@@ -1,6 +1,6 @@
-from fastapi import FastAPI, UploadFile, File, HTTPException, Depends
+from fastapi import FastAPI, UploadFile, File, HTTPException, Depends, Response
 from sqlalchemy.orm import Session
-import database, models, auth
+import database, models, auth, okf, okf_agent, okf_retrieval
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
@@ -8,17 +8,38 @@ from pydantic import BaseModel
 from groq import Groq
 from pypdf import PdfReader
 from pathlib import Path
-import os, json, uuid, shutil
+from contextlib import asynccontextmanager
+import os, json, uuid, logging
 from datetime import datetime, timedelta
 from dotenv import load_dotenv
 
 load_dotenv()
 
-app = FastAPI(title="StudyAI API")
+logging.basicConfig(level=logging.INFO,
+                    format="%(asctime)s %(name)s %(levelname)s %(message)s")
+log = logging.getLogger("studyai")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    cleanup_old_uploads()
+    yield
+
+
+app = FastAPI(title="StudyAI API", lifespan=lifespan)
+
+# Pin to the actual frontend origin. "*" leaves a token-bearing SPA with no
+# origin control at all, and becomes a real CSRF path the moment auth moves
+# to cookies.
+ALLOWED_ORIGINS = [
+    o.strip() for o in os.getenv(
+        "ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"
+    ).split(",") if o.strip()
+]
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=ALLOWED_ORIGINS,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -37,9 +58,12 @@ MODEL  = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
 
 BASE         = Path(__file__).parent
 UPLOAD_DIR   = BASE / "uploads"
-HISTORY_FILE = BASE / "history.json"
-BUILD_DIR    = BASE / "frontend" / "build"
+BUILD_DIR    = (BASE / "frontend" / "build").resolve()
 UPLOAD_DIR.mkdir(exist_ok=True)
+
+# Uploads are streamed to disk, so an unbounded body fills the disk.
+MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", 25 * 1024 * 1024))
+UPLOAD_CHUNK = 1024 * 1024
 
 # ── Cleanup Helper ──────────────────────────────────────────────────────────
 def cleanup_old_uploads():
@@ -54,10 +78,6 @@ def cleanup_old_uploads():
                 except Exception:
                     pass
 
-@app.on_event("startup")
-async def startup_event():
-    cleanup_old_uploads()
-
 # ── PDF text extractor ───────────────────────────────────────────────────────
 def extract_pdf_text(pdf_path: Path) -> str:
     reader = PdfReader(str(pdf_path))
@@ -70,24 +90,96 @@ def extract_pdf_text(pdf_path: Path) -> str:
         text = " ".join(words[:6000]) + "\n\n[Document truncated for processing...]"
     return text.strip()
 
-# ── History Helpers (JSON file) ──────────────────────────────────────────────
-def load_history() -> list:
-    if HISTORY_FILE.exists():
-        try:
-            return json.loads(HISTORY_FILE.read_text())
-        except Exception:
-            return []
-    return []
+# ── Error + input hygiene ────────────────────────────────────────────────────
+def internal_error(where: str, exc: Exception) -> HTTPException:
+    """Log the detail, return a correlation id.
 
-def save_history(history: list):
-    HISTORY_FILE.write_text(json.dumps(history, indent=2))
+    Forwarding str(exc) to the browser leaked Groq SDK errors, driver messages
+    and filesystem paths from every handler.
+    """
+    ref = uuid.uuid4().hex[:8]
+    log.exception("[%s] failed (ref=%s): %s", where, ref, exc)
+    return HTTPException(
+        500, f"Something went wrong on our end. Reference: {ref}")
 
-def add_to_history(entry: dict):
-    history = load_history()
-    history.insert(0, entry)
-    # Keep only last 50 entries
-    history = history[:50]
-    save_history(history)
+
+def safe_filename(name: str | None) -> str:
+    """Strip any path components and control characters from an upload name."""
+    base = Path(name or "document.pdf").name
+    cleaned = "".join(c for c in base if c.isprintable() and c not in '<>:"/\\|?*')
+    return (cleaned.strip() or "document.pdf")[:120]
+
+
+# ── Ownership ────────────────────────────────────────────────────────────────
+def get_owned_document(session_id: str, db: Session,
+                       current_user: models.User) -> models.Document:
+    """Resolve a session_id to a document the caller actually owns.
+
+    Every handler that takes a session_id from the request body goes through
+    here. Without it, knowing another user's session_id was enough to read and
+    query their PDF, since the file path was derived straight from the input.
+    """
+    doc = db.query(models.Document).filter(
+        models.Document.session_id == session_id,
+        models.Document.user_id == current_user.id,
+    ).first()
+    if not doc:
+        raise HTTPException(404, "Session not found.")
+    return doc
+
+
+def owned_pdf_path(session_id: str, db: Session,
+                   current_user: models.User) -> Path:
+    """Ownership-checked path to a session's PDF."""
+    get_owned_document(session_id, db, current_user)
+    pdf_path = UPLOAD_DIR / f"{session_id}.pdf"
+    if not pdf_path.exists():
+        raise HTTPException(404, "PDF no longer available. Please re-upload.")
+    return pdf_path
+
+
+# ── Grounding ────────────────────────────────────────────────────────────────
+# Retrieval budget for the OKF path. Larger than the old 4,000-character raw
+# slice because the content is selected rather than truncated, so every
+# character spent is on a page that scored against the question.
+OKF_CONTEXT_BUDGET = int(os.getenv("OKF_CONTEXT_BUDGET", 6000))
+OKF_CONTEXT_PAGES = int(os.getenv("OKF_CONTEXT_PAGES", 6))
+
+
+def okf_context(doc, question: str) -> tuple[str, list[str]]:
+    """Ground a question in the document's OKF bundle.
+
+    Returns ("", []) when the document has no generated materials yet, so the
+    caller can fall back to the raw PDF. Note this path keeps working after the
+    24h upload cleanup has deleted the file: the knowledge lives in the
+    database, not on disk.
+    """
+    if not doc.materials:
+        return "", []
+    try:
+        tree = okf_agent.build_tree(doc, doc.owner)
+        return okf_retrieval.build_context(tree, question,
+                                           limit=OKF_CONTEXT_PAGES,
+                                           budget=OKF_CONTEXT_BUDGET)
+    except Exception:
+        # Grounding is an optimisation; never let it take the endpoint down.
+        log.exception("OKF retrieval failed for session %s", doc.session_id)
+        return "", []
+
+
+def grounded_prompt(doc, question: str, instruction: str) -> tuple[str, list[str]]:
+    """Build the system prompt, preferring OKF retrieval over raw PDF text."""
+    context, cited = okf_context(doc, question)
+    if context:
+        return (
+            f"{instruction}\n\n"
+            "The following pages come from this document's Open Knowledge "
+            "Format bundle. Each is a self-contained concept with its source "
+            "path. Answer only from these pages, and name the source path you "
+            "used. If they do not contain the answer, say so.\n\n"
+            f"{context}"
+        ), cited
+    return "", []
 
 # ── Prompts ──────────────────────────────────────────────────────────────────
 def make_prompt(mode: str, text: str, detail: str = "standard", flashcard_count: int = 15, quiz_count: int = 10) -> str:
@@ -272,20 +364,16 @@ class ReloadRequest(BaseModel):
     quiz_count: int = 10
 
 # ── Routes ────────────────────────────────────────────────────────────────────
+# NOTE: the SPA catch-all is registered at the BOTTOM of this file, on purpose.
+# Starlette matches routes in registration order, so a "/{file_path:path}"
+# declared here would swallow every API route defined after it.
+
 @app.get("/")
 async def serve_index():
     return FileResponse(BUILD_DIR / "index.html")
 
 # Serve static assets (CSS, JS, etc.)
 app.mount("/static", StaticFiles(directory=BUILD_DIR / "static"), name="static")
-
-# Catch-all for other React files (manifest, etc.) or client-side routing
-@app.get("/{file_path:path}")
-async def serve_static_files(file_path: str):
-    file = BUILD_DIR / file_path
-    if file.exists() and file.is_file():
-        return FileResponse(file)
-    return FileResponse(BUILD_DIR / "index.html")
 
 @app.get("/api/health")
 async def health():
@@ -302,14 +390,35 @@ async def upload_pdf(
     current_user: models.User = Depends(auth.get_current_user)
 ):
     cleanup_old_uploads()
-    if not file.filename.endswith(".pdf"):
+    filename = safe_filename(file.filename)
+    if not filename.lower().endswith(".pdf"):
         raise HTTPException(400, "Only PDF files are supported")
 
     session_id = str(uuid.uuid4())
     pdf_path   = UPLOAD_DIR / f"{session_id}.pdf"
 
-    with open(pdf_path, "wb") as f:
-        shutil.copyfileobj(file.file, f)
+    # Stream to disk with a hard byte cap, and verify it really is a PDF
+    # rather than trusting the filename extension.
+    written = 0
+    first_chunk = True
+    try:
+        with open(pdf_path, "wb") as f:
+            while chunk := await file.read(UPLOAD_CHUNK):
+                if first_chunk:
+                    if not chunk.startswith(b"%PDF-"):
+                        raise HTTPException(400, "That file is not a valid PDF.")
+                    first_chunk = False
+                written += len(chunk)
+                if written > MAX_UPLOAD_BYTES:
+                    raise HTTPException(
+                        413, f"PDF is too large (limit "
+                             f"{MAX_UPLOAD_BYTES // (1024 * 1024)} MB).")
+                f.write(chunk)
+        if written == 0:
+            raise HTTPException(400, "The uploaded file is empty.")
+    except Exception:
+        pdf_path.unlink(missing_ok=True)
+        raise
 
     try:
         # Extract text from PDF
@@ -332,16 +441,19 @@ async def upload_pdf(
         data = clean_json(raw)
 
     except json.JSONDecodeError:
+        pdf_path.unlink(missing_ok=True)
         raise HTTPException(500, "AI returned invalid response. Please try again.")
     except HTTPException:
+        pdf_path.unlink(missing_ok=True)
         raise
     except Exception as e:
-        raise HTTPException(500, f"Processing error: {str(e)}")
+        pdf_path.unlink(missing_ok=True)
+        raise internal_error("upload", e)
 
     result = {
         "session_id": session_id,
         "mode":       mode,
-        "filename":   file.filename,
+        "filename":   filename,
         "created_at": datetime.now().isoformat(),
         **data
     }
@@ -349,7 +461,7 @@ async def upload_pdf(
     # Save to database
     new_doc = models.Document(
         session_id=session_id,
-        title=file.filename,
+        title=filename,
         raw_text=pdf_text,
         user_id=current_user.id
     )
@@ -369,16 +481,25 @@ async def upload_pdf(
 
 
 @app.post("/api/chat")
-async def chat_with_pdf(req: ChatRequest, current_user: models.User = Depends(auth.get_current_user)):
-    pdf_path = UPLOAD_DIR / f"{req.session_id}.pdf"
-    if not pdf_path.exists():
-        raise HTTPException(404, "Session not found. Please re-upload your PDF.")
+async def chat_with_pdf(req: ChatRequest,
+                        db: Session = Depends(database.get_db),
+                        current_user: models.User = Depends(auth.get_current_user)):
+    doc = get_owned_document(req.session_id, db, current_user)
+
+    # Prefer the OKF bundle: it selects the pages that match the question
+    # instead of pasting the first 4,000 characters of the document, and it
+    # survives the upload cleanup. Raw PDF stays as the fallback for documents
+    # uploaded before any material was generated.
+    system, cited = grounded_prompt(
+        doc, req.message,
+        "You are a helpful study assistant. Be clear and concise.")
+    if not system:
+        pdf_text = extract_pdf_text(owned_pdf_path(req.session_id, db, current_user))
+        system = ("You are a helpful study assistant. Answer questions based on "
+                  f"this document:\n\n{pdf_text[:4000]}\n\nBe clear and concise.")
 
     try:
-        pdf_text = extract_pdf_text(pdf_path)
-        messages = [
-            {"role": "system", "content": f"You are a helpful study assistant. Answer questions based on this document:\n\n{pdf_text[:4000]}\n\nBe clear and concise."}
-        ]
+        messages = [{"role": "system", "content": system}]
         # Add conversation history
         for msg in req.history[-6:]:
             messages.append({"role": msg["role"], "content": msg["content"]})
@@ -390,22 +511,34 @@ async def chat_with_pdf(req: ChatRequest, current_user: models.User = Depends(au
             temperature=0.5,
             max_tokens=1000,
         )
-        return {"reply": response.choices[0].message.content.strip()}
+        return {"reply": response.choices[0].message.content.strip(),
+                "sources": cited}
+    except HTTPException:
+        raise
     except Exception as e:
-        raise HTTPException(500, f"Chat error: {str(e)}")
+        raise internal_error("chat", e)
 
 
 @app.post("/api/explain")
-async def explain_text(req: ExplainRequest, current_user: models.User = Depends(auth.get_current_user)):
-    pdf_path = UPLOAD_DIR / f"{req.session_id}.pdf"
-    if not pdf_path.exists():
-        raise HTTPException(404, "Session not found.")
+async def explain_text(req: ExplainRequest,
+                       db: Session = Depends(database.get_db),
+                       current_user: models.User = Depends(auth.get_current_user)):
+    doc = get_owned_document(req.session_id, db, current_user)
+
+    # Ground the explanation in the pages that actually cover the selection,
+    # so "explain this" answers from the document rather than general priors.
+    system, cited = grounded_prompt(
+        doc, req.selected_text,
+        "You are a study assistant. Explain concepts clearly and simply.")
+    if not system:
+        owned_pdf_path(req.session_id, db, current_user)
+        system = "You are a study assistant. Explain concepts clearly and simply."
 
     try:
         response = client.chat.completions.create(
             model=MODEL,
             messages=[
-                {"role": "system", "content": "You are a study assistant. Explain concepts clearly and simply."},
+                {"role": "system", "content": system},
                 {"role": "user",   "content": f"""The user selected this text from a study document:
 
 "{req.selected_text}"
@@ -418,9 +551,12 @@ Please:
             temperature=0.4,
             max_tokens=400,
         )
-        return {"explanation": response.choices[0].message.content.strip()}
+        return {"explanation": response.choices[0].message.content.strip(),
+                "sources": cited}
+    except HTTPException:
+        raise
     except Exception as e:
-        raise HTTPException(500, f"Explanation error: {str(e)}")
+        raise internal_error("explain", e)
 
 
 @app.get("/api/history")
@@ -454,9 +590,8 @@ async def delete_history_item(session_id: str, db: Session = Depends(database.ge
 
 @app.post("/api/reload")
 async def reload_session(req: ReloadRequest, db: Session = Depends(database.get_db), current_user: models.User = Depends(auth.get_current_user)):
-    pdf_path = UPLOAD_DIR / f"{req.session_id}.pdf"
-    if not pdf_path.exists():
-        raise HTTPException(404, "PDF no longer available. Please re-upload.")
+    doc = get_owned_document(req.session_id, db, current_user)
+    pdf_path = owned_pdf_path(req.session_id, db, current_user)
     try:
         pdf_text = extract_pdf_text(pdf_path)
         prompt = make_prompt(req.mode, pdf_text, req.detail, req.flashcard_count, req.quiz_count)
@@ -470,49 +605,198 @@ async def reload_session(req: ReloadRequest, db: Session = Depends(database.get_
             max_tokens=4000,
         )
         data = clean_json(response.choices[0].message.content)
+    except HTTPException:
+        raise
+    except json.JSONDecodeError:
+        raise HTTPException(500, "AI returned invalid response. Please try again.")
     except Exception as e:
-        raise HTTPException(500, f"Reload error: {str(e)}")
+        raise internal_error("reload", e)
 
-    doc = db.query(models.Document).filter(models.Document.session_id == req.session_id, models.Document.user_id == current_user.id).first()
-    if doc:
-        new_material = models.StudyMaterial(type=req.mode, content=data, document_id=doc.id)
-        db.add(new_material)
-        db.commit()
-    item_filename = doc.title if doc else "document.pdf"
-    item_created = doc.upload_time.isoformat() if doc else datetime.now().isoformat()
+    new_material = models.StudyMaterial(type=req.mode, content=data, document_id=doc.id)
+    db.add(new_material)
+    db.commit()
     return JSONResponse({
         "session_id": req.session_id,
         "mode": req.mode,
-        "filename": item_filename,
-        "created_at": item_created,
+        "filename": doc.title,
+        "created_at": doc.upload_time.isoformat(),
         **data
     })
 
-@app.get("/api/export/okf/{session_id}")
-async def export_okf(session_id: str, db: Session = Depends(database.get_db), current_user: models.User = Depends(auth.get_current_user)):
-    doc = db.query(models.Document).filter(
-        models.Document.session_id == session_id,
-        models.Document.user_id == current_user.id
-    ).first()
-    if not doc:
-        raise HTTPException(404, "Session not found")
+# ── Open Knowledge Format ────────────────────────────────────────────────────
+def _validated_package(package: dict, what: str) -> dict:
+    """A package with no resources is invalid per spec — say so plainly
+    rather than serving a broken descriptor or a bare 500."""
+    if not package.get("resources"):
+        raise HTTPException(
+            409, "Nothing to export yet — generate some study material first.")
+    errors = okf.validate_package(package)
+    if errors:
+        log.error("OKF %s produced an invalid package: %s", what, errors)
+        raise HTTPException(500, "Could not build a valid export package.")
+    return package
 
-    resources = []
-    for mat in doc.materials:
-        schema_type = mat.type.value if hasattr(mat.type, "value") else mat.type
-        resources.append({
-            "name": f"study-ai-{schema_type}",
-            "schema": f"okf-study-{schema_type}",
-            "data": mat.content,
-            "created_at": doc.upload_time.isoformat()
-        })
-        
-    okf_payload = {
-        "name": doc.title,
-        "profile": "data-package",
-        "description": "Study AI Knowledge Extract in Open Knowledge Format",
-        "author": current_user.email,
-        "resources": resources
+
+@app.get("/api/export/okf/{session_id}")
+async def export_okf(session_id: str, db: Session = Depends(database.get_db),
+                     current_user: models.User = Depends(auth.get_current_user)):
+    """Conformant Data Package for one document, with inline row data."""
+    doc = get_owned_document(session_id, db, current_user)
+    package = _validated_package(okf.build_package(doc, current_user), "export")
+    return JSONResponse(package)
+
+
+@app.get("/api/export/okf/{session_id}/bundle")
+async def export_okf_bundle(session_id: str, db: Session = Depends(database.get_db),
+                            current_user: models.User = Depends(auth.get_current_user)):
+    """Zip bundle: datapackage.json plus one data file per resource."""
+    doc = get_owned_document(session_id, db, current_user)
+    package = _validated_package(okf.build_package(doc, current_user), "bundle")
+
+    payload = okf.to_bundle(package)
+    filename = f"{okf.slugify(doc.title or 'study-package')}-okf.zip"
+    return Response(
+        content=payload,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.get("/api/export/okf")
+async def export_okf_knowledge_pack(db: Session = Depends(database.get_db),
+                                    current_user: models.User = Depends(auth.get_current_user)):
+    """Every document this account owns, as one package."""
+    docs = db.query(models.Document).filter(
+        models.Document.user_id == current_user.id
+    ).order_by(models.Document.upload_time.desc()).all()
+    package = _validated_package(okf.build_user_package(docs, current_user),
+                                 "knowledge pack")
+    return JSONResponse(package)
+
+
+@app.post("/api/import/okf")
+async def import_okf(package: dict, db: Session = Depends(database.get_db),
+                     current_user: models.User = Depends(auth.get_current_user)):
+    """Validate a package and rehydrate it into a document for this account."""
+    errors = okf.validate_package(package)
+    if errors:
+        raise HTTPException(422, {"error": "Invalid OKF package", "details": errors[:20]})
+
+    materials = okf.parse_package(package)
+    if not materials:
+        raise HTTPException(422, "Package contains no recognised study materials.")
+
+    session_id = str(uuid.uuid4())
+    title = package.get("title") or package.get("name") or "Imported package"
+    doc = models.Document(
+        session_id=session_id,
+        title=safe_filename(str(title)),
+        raw_text=package.get("description") or "",
+        user_id=current_user.id,
+    )
+    db.add(doc)
+    db.commit()
+    db.refresh(doc)
+
+    imported = []
+    for mat_type, content in materials.items():
+        db.add(models.StudyMaterial(type=mat_type, content=content,
+                                    document_id=doc.id))
+        imported.append(mat_type)
+    db.commit()
+
+    return {"session_id": session_id, "title": doc.title, "imported": imported}
+
+
+# ── Google Open Knowledge Format (OKF v0.1) ──────────────────────────────────
+# Distinct from the Frictionless Data Package routes above: those emit tabular
+# JSON for data tooling, these emit the markdown concept tree agents consume.
+def _validated_tree(tree: dict, what: str) -> dict:
+    if len(tree) <= 2:  # index.md + log.md and nothing else
+        raise HTTPException(
+            409, "Nothing to export yet — generate some study material first.")
+    errors = okf_agent.validate_tree(tree)
+    if errors:
+        log.error("OKF %s produced an invalid bundle: %s", what, errors[:10])
+        raise HTTPException(500, "Could not build a valid OKF bundle.")
+    return tree
+
+
+@app.get("/api/export/okf-agent/{session_id}")
+async def export_okf_agent(session_id: str, db: Session = Depends(database.get_db),
+                           current_user: models.User = Depends(auth.get_current_user)):
+    """The OKF bundle as {path: markdown}, for the browser to preview."""
+    doc = get_owned_document(session_id, db, current_user)
+    tree = _validated_tree(okf_agent.build_tree(doc, current_user), "export")
+    return JSONResponse({"okf_version": okf_agent.OKF_VERSION,
+                         "spec": okf_agent.SPEC_URL,
+                         "page_count": len(tree),
+                         "files": tree})
+
+
+@app.get("/api/export/okf-agent/{session_id}/bundle")
+async def export_okf_agent_bundle(session_id: str, db: Session = Depends(database.get_db),
+                                  current_user: models.User = Depends(auth.get_current_user)):
+    """The OKF bundle as a zip of the directory tree."""
+    doc = get_owned_document(session_id, db, current_user)
+    tree = _validated_tree(okf_agent.build_tree(doc, current_user), "bundle")
+    filename = f"{okf.slugify(doc.title or 'study')}-okf.zip"
+    return Response(
+        content=okf_agent.to_bundle(tree),
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.get("/api/export/okf-agent")
+async def export_okf_agent_knowledge_base(db: Session = Depends(database.get_db),
+                                          current_user: models.User = Depends(auth.get_current_user)):
+    """Every document this account owns, as one navigable OKF knowledge base."""
+    docs = db.query(models.Document).filter(
+        models.Document.user_id == current_user.id
+    ).order_by(models.Document.upload_time.desc()).all()
+    tree = _validated_tree(okf_agent.build_user_tree(docs, current_user),
+                           "knowledge base")
+    return Response(
+        content=okf_agent.to_bundle(tree),
+        media_type="application/zip",
+        headers={"Content-Disposition":
+                 'attachment; filename="studyai-knowledge-base-okf.zip"'},
+    )
+
+
+@app.get("/api/retrieve/{session_id}")
+async def inspect_retrieval(session_id: str, q: str,
+                            limit: int = 6,
+                            db: Session = Depends(database.get_db),
+                            current_user: models.User = Depends(auth.get_current_user)):
+    """Show what retrieval would feed the model, and why each page was picked.
+
+    Retrieval that cannot be inspected cannot be debugged; this is the endpoint
+    the evaluation harness scores against.
+    """
+    doc = get_owned_document(session_id, db, current_user)
+    if not doc.materials:
+        raise HTTPException(409, "No study material generated for this document yet.")
+    tree = okf_agent.build_tree(doc, current_user)
+    hits = okf_retrieval.retrieve(tree, q, limit=max(1, min(limit, 20)))
+    return {
+        "question": q,
+        "page_count": len(tree),
+        "hits": [{"path": h["path"], "type": h["type"], "title": h["title"],
+                  "score": h["score"], "why": h["why"]} for h in hits],
     }
-    
-    return JSONResponse(okf_payload)
+
+
+# ── SPA catch-all — MUST stay last ───────────────────────────────────────────
+# Starlette matches in registration order, so anything below this line is
+# unreachable. Every API route above was previously shadowed by it.
+@app.get("/{file_path:path}")
+async def serve_static_files(file_path: str):
+    if file_path.startswith("api/"):
+        raise HTTPException(404, "Not found")
+    # Resolve and confirm containment rather than trusting the joined path.
+    candidate = (BUILD_DIR / file_path).resolve()
+    if candidate.is_relative_to(BUILD_DIR) and candidate.is_file():
+        return FileResponse(candidate)
+    return FileResponse(BUILD_DIR / "index.html")

@@ -1023,6 +1023,22 @@ export default function App() {
     } catch (err) { console.error("Export OKF failed:", err); }
   };
 
+  // Google's Open Knowledge Format: a zip of the markdown concept tree, which
+  // is what an agent ingests. The Data Package export above is the tabular one.
+  const exportOkfAgent = async () => {
+    if (!session) return;
+    try {
+      const res = await fetch(`${API}/api/export/okf-agent/${session}/bundle`, { headers: authHeaders });
+      if (!res.ok) { console.error("Export OKF bundle failed:", res.status); return; }
+      const blob = await res.blob();
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `study_session_${session}.okf.zip`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+    } catch (err) { console.error("Export OKF bundle failed:", err); }
+  };
+
   if (!token) {
     return (
       <div style={{ display: "flex", flexDirection: "column", height: "100vh", background: t.bg, overflow: "hidden", position: "relative" }}>
@@ -1099,6 +1115,10 @@ export default function App() {
                   </div>
                   <div style={{ display: "flex", gap: 8 }}>
                     <button onClick={exportOkf} style={{ display: "flex", alignItems: "center", gap: 6, padding: "7px 14px", borderRadius: 9, border: `1px solid ${t.acc}44`, background: t.accDim, color: t.acc, cursor: "pointer", fontSize: 12, fontWeight: 500, flexShrink: 0, transition: "all .2s" }}
+                      onMouseEnter={e => { e.currentTarget.style.borderColor = t.acc; e.currentTarget.style.background = t.acc + "22"; }} onMouseLeave={e => { e.currentTarget.style.borderColor = t.acc + "44"; e.currentTarget.style.background = t.accDim; }}>
+                      <Ic n="brand" size={13} /> Data Package
+                    </button>
+                    <button onClick={exportOkfAgent} title="Google Open Knowledge Format v0.1 — markdown concept tree" style={{ display: "flex", alignItems: "center", gap: 6, padding: "7px 14px", borderRadius: 9, border: `1px solid ${t.acc}44`, background: t.accDim, color: t.acc, cursor: "pointer", fontSize: 12, fontWeight: 500, flexShrink: 0, transition: "all .2s" }}
                       onMouseEnter={e => { e.currentTarget.style.borderColor = t.acc; e.currentTarget.style.background = t.acc + "22"; }} onMouseLeave={e => { e.currentTarget.style.borderColor = t.acc + "44"; e.currentTarget.style.background = t.accDim; }}>
                       <Ic n="brand" size={13} /> Export OKF
                     </button>
